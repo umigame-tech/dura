@@ -282,6 +282,8 @@ npm test
 npm run typecheck
 ```
 
+npm 12 以降は、`package.json` の `allowScripts` で許可した依存パッケージ（better-sqlite3、esbuild、workerd）の install スクリプトだけを実行します。install スクリプトを持つ依存を新しく足したときは、`npm install-scripts ls` で確かめ、必要なら `npm install-scripts approve <pkg> --no-allow-scripts-pin` で許可します。
+
 スキーマ（`src/db/schema.ts`）を変更したら、`npm run db:generate` でマイグレーションを生成します。
 
 ### 操作を足すとき

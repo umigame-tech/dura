@@ -209,6 +209,24 @@ describe("atomic writes (Node / better-sqlite3)", () => {
     const statuses = (await Promise.all([put("a"), put("b")])).map((r) => r.status).sort();
     expect(statuses).toEqual([200, 409]);
   });
+
+  // Through the store: both creates look up the same free id before either inserts it.
+  it("gives concurrent creates with the same title different generated ids", async () => {
+    const { db } = await setup();
+    await createState(db, { title: "Plan" }, "me");
+
+    const created = await Promise.all([1, 2, 3].map((i) => createState(db, { title: "Plan", sections: { goal: `g${i}` } }, "me")));
+    expect(created.map((s) => s.id).sort()).toEqual(["plan-2", "plan-3", "plan-4"]);
+    expect((await db.select().from(states)).map((s) => s.id).sort()).toEqual(["plan", "plan-2", "plan-3", "plan-4"]);
+    // Each state got its own initial section.
+    expect((await db.select().from(sections)).map((s) => s.stateId).sort()).toEqual(["plan-2", "plan-3", "plan-4"]);
+  });
+
+  it("still rejects an explicit id that is taken", async () => {
+    const { db } = await setup();
+    await createState(db, { id: "plan", title: "Plan" }, "me");
+    await expect(createState(db, { id: "plan", title: "Plan" }, "me")).rejects.toMatchObject({ code: "already_exists" });
+  });
 });
 
 describe("atomic writes (D1)", () => {

@@ -711,7 +711,7 @@ export const OPERATIONS = {
       { command: "question", summary: "Print a question and, once answered, the answers" },
       {
         command: "wait",
-        summary: `Wait for the answer to a question (polls every ${WAIT.cliIntervalSeconds} s, gives up ${WAIT.cliHours} h after it was asked); run it in the background`,
+        summary: `Wait for the answer to a question (polls every ${WAIT.cliIntervalSeconds} s, gives up ${WAIT.cliHours} h after it was asked; exit 0 answered, 3 expired or closed); run it in the background`,
         params: ["id", "questionId"],
         fixed: { waiter: "cli" },
         poll: true,

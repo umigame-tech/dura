@@ -473,6 +473,24 @@ describe("questions", () => {
       stderr = "";
       expect(await run(["wait", "q_nope"], { ...io, fetch: (url, init) => app.request(url, init) as unknown as Promise<Response> })).toBe(1);
       expect(stderr).toContain("question_not_found (HTTP 404)");
+      // A 429 is tried again too, and 30 failures in a row end the wait; a success in between starts the count again.
+      let n = 0;
+      const failing = (fail: (i: number) => Response | undefined): Io => ({
+        ...io,
+        fetch: async (url, init) => {
+          const r = fail(++n);
+          return r ?? (app.request(url, init) as unknown as Promise<Response>);
+        },
+      });
+      const other = await (await app.request("/api/states/s", {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "waiting", statusNote: "Again?" }),
+      })).json();
+      stderr = "";
+      expect(await run(["wait", other.question.id], failing((i) => (i === 20 ? undefined : new Response("", { status: i % 2 ? 429 : 503 }))))).toBe(1);
+      expect(n).toBe(20 + 30);
+      expect(stderr).toContain("http_429 (HTTP 429); trying again");
     });
 
     it("waits over MCP with wait_for_answer, and reads at once with get_question", async () => {

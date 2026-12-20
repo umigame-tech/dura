@@ -32,7 +32,7 @@ dura summary get                            Journal summary to stdout, its versi
 dura summary put --covered 41 --version 3 < summary.md  Write the summary (omit --version to create it)
 dura status waiting --note "Which name?"
 dura status waiting --note "Two things" --questions q.json  Questions with choices (a JSON file, - for stdin)
-dura wait <questionId>                      Wait for the reply (polls every 10 s, expires 12 h after the question; run it in the background)
+dura wait <questionId>                      Wait for the reply (polls every 10 s, expires 12 h after the question; exit 0 answered, 3 expired or closed; run it in the background)
 dura question <questionId>                  Print a question and its answers at once
 dura title "Rewrite search (phase 2)"       Change the title of the state
 dura image put shot.png --alt "Settings"    Upload an image; prints the Markdown that shows it

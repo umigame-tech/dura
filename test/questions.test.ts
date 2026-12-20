@@ -3,7 +3,8 @@ import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { run, type Io } from "../cli/src/cli";
-import { states, webhooks } from "../src/db/schema";
+import { and, eq } from "drizzle-orm";
+import { questions, states, webhooks } from "../src/db/schema";
 import { answerQuestion, getQuestion } from "../src/questions";
 import { getState, listJournal, updateState } from "../src/store";
 import { setup } from "./helpers";
@@ -292,5 +293,171 @@ describe("questions", () => {
     const invalid = await rpc("tools/call", { name: "set_status", arguments: { state: "s", status: "active", questions: QUESTIONS } });
     expect(invalid.result.isError).toBe(true);
     expect(invalid.result.content[0].text).toContain("only for status waiting");
+  });
+
+  describe("reading and waiting for the answer", () => {
+    async function asked() {
+      const c = await ctx();
+      const res = await c.call(c.token, "PATCH", "/api/states/s", { status: "waiting", statusNote: "Decide.", questions: QUESTIONS });
+      const { question } = await res.json();
+      const ago = (ms: number) =>
+        c.db
+          .update(questions)
+          .set({ createdAt: new Date(Date.now() - ms).toISOString() })
+          .where(and(eq(questions.stateId, "s"), eq(questions.id, question.id)));
+      return { ...c, id: question.id as string, ago };
+    }
+
+    it("tells open, answered and closed apart, in JSON, Markdown and the X-Question-Status header", async () => {
+      const { call, token, db, id } = await asked();
+      const open = await call(token, "GET", `/api/states/s/questions/${id}`);
+      expect(open.headers.get("X-Question-Status")).toBe("open");
+      const json = await open.json();
+      expect(json.question).toMatchObject({ id, status: "open", answered: false, expiresAt: null, items: QUESTIONS });
+
+      const md = await (await call(token, "GET", `/api/states/s/questions/${id}`, undefined, { Accept: "text/markdown" })).text();
+      expect(md).toContain(`# Question ${id} (open)`);
+      expect(md).toContain("1. Which name?\n   - dura");
+      expect(md).toContain(`Next: Not answered yet. Wait with \`dura wait ${id}\``);
+
+      const { entry } = await answerQuestion(db, "s", id, [{ choice: 1 }, { other: "Next week,\nafter the review." }], "owner");
+      const answered = await call(token, "GET", `/api/states/s/questions/${id}`, undefined, { Accept: "text/markdown" });
+      expect(answered.headers.get("X-Question-Status")).toBe("answered");
+      const text = await answered.text();
+      expect(text).toContain(`- answered by owner at `);
+      expect(text).toContain(`(journal #${entry.seq})`);
+      expect(text).toContain("## Answers\n\n1. Which name?\n\n   Answer: agent-state\n\n2. Ship it this week?\n\n   Answer (in their own words):\n\n   Next week,\n   after the review.");
+      expect(text).toContain("Next: Answered. The status is active again");
+
+      // A question that was replaced is closed.
+      const again = await (await call(token, "PATCH", "/api/states/s", { status: "waiting", statusNote: "More?" })).json();
+      await call(token, "PATCH", "/api/states/s", { status: "waiting", questions: QUESTIONS });
+      const closed = await call(token, "GET", `/api/states/s/questions/${again.question.id}`);
+      expect(closed.headers.get("X-Question-Status")).toBe("closed");
+      expect((await call(token, "GET", "/api/states/s/questions/q_nope")).status).toBe(404);
+    });
+
+    it("shows the status note as the question of a question without items", async () => {
+      const { call, token } = await ctx();
+      const { question } = await (await call(token, "PATCH", "/api/states/s", { status: "waiting", statusNote: "Keep v1?" })).json();
+      const md = await (await call(token, "GET", `/api/states/s/questions/${question.id}`, undefined, { Accept: "text/markdown" })).text();
+      expect(md).toContain("The status note is the question:\n\nKeep v1?");
+    });
+
+    it("holds the request with wait until the answer comes", async () => {
+      const { call, token, db, id } = await asked();
+      const started = Date.now();
+      const waiting = call(token, "GET", `/api/states/s/questions/${id}?wait=5`);
+      await new Promise((r) => setTimeout(r, 100));
+      await answerQuestion(db, "s", id, [{ choice: 0 }, { choice: 0 }], "owner");
+      const res = await waiting;
+      expect(res.headers.get("X-Question-Status")).toBe("answered");
+      expect(Date.now() - started).toBeLessThan(4500);
+      // An open question returns once the wait is over.
+      const other = await (await call(token, "PATCH", "/api/states/s", { status: "waiting", statusNote: "Again?" })).json();
+      const t = Date.now();
+      const open = await call(token, "GET", `/api/states/s/questions/${other.question.id}?wait=1`);
+      expect(open.headers.get("X-Question-Status")).toBe("open");
+      expect(Date.now() - t).toBeGreaterThanOrEqual(900);
+    });
+
+    it("expires the wait from when the question was asked, and tells the human once", async () => {
+      const { call, token, db, id, ago, tokenFor } = await asked();
+      await ago(2 * 3600_000);
+      // 2 hours: past the MCP deadline, not the CLI one.
+      const cli = await (await call(token, "GET", `/api/states/s/questions/${id}?waiter=cli`)).json();
+      expect(cli.question.status).toBe("open");
+      expect(Date.parse(cli.question.expiresAt) - Date.parse(cli.question.createdAt)).toBe(12 * 3600_000);
+
+      // A read-only token sees expired but does not touch the status note.
+      const reader = await tokenFor("reader", "read");
+      const read = await call(reader, "GET", `/api/states/s/questions/${id}?waiter=mcp`);
+      expect(read.headers.get("X-Question-Status")).toBe("expired");
+      expect((await getState(db, "s")).statusNote).toBe("Decide.");
+
+      const res = await call(token, "GET", `/api/states/s/questions/${id}?waiter=mcp&wait=50`, undefined, { Accept: "text/markdown" });
+      expect(res.headers.get("X-Question-Status")).toBe("expired");
+      expect(await res.text()).toContain("Next: Expired: stop waiting and end the session.");
+      const state = await getState(db, "s");
+      expect(state.status).toBe("waiting");
+      expect(state.statusNote).toMatch(new RegExp(`^Decide\\.\\n\\n\\(The agent stopped waiting for an answer to question ${id} at \\S+\\. You can still answer`));
+      await call(token, "GET", `/api/states/s/questions/${id}?waiter=mcp`);
+      expect((await getState(db, "s")).statusNote).toBe(state.statusNote);
+      expect((await getQuestion(db, "s", id)).waitExpiredAt).not.toBeNull();
+
+      // The human can still answer, and then the question reads as answered.
+      await answerQuestion(db, "s", id, [{ choice: 0 }, { choice: 1 }], "owner");
+      expect((await call(token, "GET", `/api/states/s/questions/${id}?waiter=mcp`)).headers.get("X-Question-Status")).toBe("answered");
+    });
+
+    it("waits in the CLI until the answer comes, and exits 1 when the wait expires", async () => {
+      const { app, token, db, id } = await asked();
+      let stdout = "";
+      let stderr = "";
+      const urls: string[] = [];
+      let sleeps = 0;
+      const io: Io = {
+        env: { DURA_URL: "http://localhost", DURA_TOKEN: token, DURA_STATE: "s" },
+        fetch: (url, init) => {
+          urls.push(url);
+          return app.request(url, init) as unknown as Promise<Response>;
+        },
+        readStdin: async () => "",
+        readFile: async () => "",
+        stdout: (t) => (stdout += t),
+        stderr: (t) => (stderr += t),
+        sleep: async (ms) => {
+          expect(ms).toBe(10_000);
+          if (++sleeps === 2) await answerQuestion(db, "s", id, [{ choice: 0 }, { choice: 0 }], "owner");
+        },
+      };
+      expect(await run(["wait", id], io)).toBe(0);
+      expect(sleeps).toBe(2);
+      expect(urls).toHaveLength(3);
+      expect(urls[0]).toBe(`http://localhost/api/states/s/questions/${id}?waiter=cli`);
+      expect(stdout).toContain(`# Question ${id} (answered)`);
+      expect(stdout).toContain("Answer: dura");
+
+      stdout = "";
+      expect(await run(["question", id, "--json"], io)).toBe(0);
+      expect(JSON.parse(stdout).question.status).toBe("answered");
+
+      const { question } = await (await app.request("/api/states/s", {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "waiting", statusNote: "Later?" }),
+      })).json();
+      await db.update(questions).set({ createdAt: new Date(Date.now() - 13 * 3600_000).toISOString() }).where(eq(questions.id, question.id));
+      stdout = "";
+      expect(await run(["wait", question.id], io)).toBe(1);
+      expect(stdout).toContain(`# Question ${question.id} (expired)`);
+      expect(stderr).toBe("");
+    });
+
+    it("waits over MCP with wait_for_answer, and reads at once with get_question", async () => {
+      const { app, token, id, ago } = await asked();
+      const rpc = async (name: string, args: unknown) =>
+        (
+          await app.request("/mcp", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+          })
+        ).json();
+      const got = await rpc("get_question", { state: "s", questionId: id });
+      expect(got.result.content[0].text).toContain(`# Question ${id} (open)`);
+      const tools = (await (await app.request("/mcp", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      })).json()).result.tools;
+      expect(Object.keys(tools.find((t: { name: string }) => t.name === "wait_for_answer").inputSchema.properties).sort()).toEqual(["questionId", "state"]);
+
+      // Expired at once, so the call does not hold for 50 seconds.
+      await ago(61 * 60_000);
+      const waited = await rpc("wait_for_answer", { state: "s", questionId: id });
+      expect(waited.result.content[0].text).toContain(`# Question ${id} (expired)`);
+      expect(waited.result.content[0].text).toContain("the wait (mcp) ends at");
+    });
   });
 });

@@ -133,6 +133,8 @@ export const questions = sqliteTable(
     answeredBy: text("answered_by"),
     answeredAt: text("answered_at"),
     answerSeq: integer("answer_seq"),
+    // When an agent's wait first expired (the status note then told the human), else null.
+    waitExpiredAt: text("wait_expired_at"),
   },
   (t) => [primaryKey({ columns: [t.stateId, t.id] })],
 );

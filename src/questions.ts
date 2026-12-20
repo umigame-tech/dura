@@ -3,7 +3,7 @@ import { atomic, type DB } from "./db";
 import { journalEntries, questions, states, type QuestionAnswer, type QuestionItem } from "./db/schema";
 import { ApiError, badRequest, isNotNullViolation, isUniqueViolation } from "./lib/errors";
 import { nowIso, randomToken } from "./lib/util";
-import { QUESTION_LIMITS } from "./ops/spec";
+import { QUESTION_LIMITS, WAIT, type QUESTION_STATUSES } from "./ops/spec";
 import { getState, lastJournalSeq, type JournalEntry, type State } from "./store";
 
 /**
@@ -213,5 +213,114 @@ export function questionJson(q: Question) {
     answeredBy: q.answeredBy,
     answeredAt: q.answeredAt,
     answerSeq: q.answerSeq,
+    waitExpiredAt: q.waitExpiredAt,
   };
+}
+
+export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
+export type Waiter = "cli" | "mcp";
+
+/** When the wait of the given waiter ends: WAIT.cliHours or WAIT.mcpMinutes after the question was asked. */
+export function waitDeadline(question: Question, waiter: Waiter): string {
+  const ms = waiter === "cli" ? WAIT.cliHours * 3600_000 : WAIT.mcpMinutes * 60_000;
+  return new Date(Date.parse(question.createdAt) + ms).toISOString();
+}
+
+/**
+ * Where a question stands: answered; closed (no longer open and never answered: the status left waiting or a newer
+ * question replaced it); expired (still open, but past the waiter's deadline); or open.
+ */
+export function questionStatus(state: State, question: Question, waiter: Waiter | undefined, now: string): QuestionStatus {
+  if (question.answerSeq !== null) return "answered";
+  if (state.status !== "waiting" || state.questionId !== question.id) return "closed";
+  if (waiter && now >= waitDeadline(question, waiter)) return "expired";
+  return "open";
+}
+
+/** How often a held request reads the question again. */
+export const WAIT_POLL_MS = 2000;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Reads a question and where it stands, holding the request up to `wait` seconds while it is open. The first time a
+ * wait expires, the status note tells the human that the agent stopped waiting (only for a token that may write the
+ * state); the status stays waiting, so a later reply still sets it back to active.
+ */
+export async function readQuestion(
+  db: DB,
+  stateId: string,
+  questionId: string,
+  opts: { wait?: number; waiter?: Waiter; mayWrite: boolean },
+): Promise<{ question: Question; status: QuestionStatus }> {
+  const until = Date.now() + Math.min(opts.wait ?? 0, WAIT.maxSeconds) * 1000;
+  for (;;) {
+    const [state, question] = await Promise.all([getState(db, stateId), getQuestion(db, stateId, questionId)]);
+    const status = questionStatus(state, question, opts.waiter, nowIso());
+    if (status === "expired" && question.waitExpiredAt === null && opts.mayWrite) {
+      return { question: await noteExpiredWait(db, question), status };
+    }
+    const left = until - Date.now();
+    if (status !== "open" || left <= 0) return { question, status };
+    await sleep(Math.min(WAIT_POLL_MS, left));
+  }
+}
+
+/** Records that a wait expired, and adds that to the status note while the question is still the open one. */
+async function noteExpiredWait(db: DB, question: Question): Promise<Question> {
+  const ts = nowIso();
+  const marked = await db
+    .update(questions)
+    .set({ waitExpiredAt: ts })
+    .where(and(eq(questions.stateId, question.stateId), eq(questions.id, question.id), isNull(questions.waitExpiredAt), isNull(questions.answerSeq)))
+    .returning({ id: questions.id });
+  if (marked.length === 0) return getQuestion(db, question.stateId, question.id);
+  const line = `(The agent stopped waiting for an answer to question ${question.id} at ${ts}. You can still answer: the next session reads it in the journal.)`;
+  await db
+    .update(states)
+    .set({ statusNote: sql`coalesce(${states.statusNote} || char(10) || char(10), '') || ${line}`, updatedAt: ts })
+    .where(and(eq(states.id, question.stateId), eq(states.status, "waiting"), eq(states.questionId, question.id)));
+  return { ...question, waitExpiredAt: ts };
+}
+
+/** What the agent should do next, by where the question stands. */
+function nextStep(question: Question, status: QuestionStatus, waiter: Waiter | undefined): string {
+  switch (status) {
+    case "answered":
+      return `Answered. The status is active again: resume work with these answers (also in the journal as decision #${question.answerSeq}).`;
+    case "closed":
+      return "This question is no longer open and was never answered: the status changed or a newer question replaced it. Read the state again.";
+    case "expired":
+      return (
+        "Expired: stop waiting and end the session. The status stays waiting, and the status note tells the human that you stopped. " +
+        "If the human answers later, the next session reads the answer in the journal (a decision entry)."
+      );
+    case "open":
+      return waiter === "mcp"
+        ? "Not answered yet: call wait_for_answer again."
+        : `Not answered yet. Wait with \`dura wait ${question.id}\` (in the background) or wait_for_answer.`;
+  }
+}
+
+/** A question as Markdown: where it stands, the questions, the answers once given, and the next step. */
+export function questionMarkdown(question: Question, status: QuestionStatus, waiter: Waiter | undefined, note: string | null): string {
+  const lines = [`# Question ${question.id} (${status})`, "", `- asked by ${question.createdBy} at ${question.createdAt}`];
+  if (waiter) lines.push(`- the wait (${waiter}) ends at ${waitDeadline(question, waiter)}`);
+  if (question.waitExpiredAt) lines.push(`- a wait expired at ${question.waitExpiredAt}`);
+  if (question.answerSeq !== null) lines.push(`- answered by ${question.answeredBy} at ${question.answeredAt} (journal #${question.answerSeq})`);
+  lines.push("");
+  if (question.items.length > 0) lines.push(questionItemsMarkdown(question.items));
+  else lines.push(note?.trim() ? `The status note is the question:\n\n${note.trim()}` : "_The status note was the question._");
+  if (question.answers) {
+    lines.push("", "## Answers");
+    const items: (QuestionItem | undefined)[] = question.items.length > 0 ? question.items : [undefined];
+    items.forEach((item, i) => {
+      const a = question.answers![i];
+      if (!a) return;
+      lines.push("", item ? `${i + 1}. ${item.text}` : "Answer:", "");
+      lines.push("choice" in a ? `   Answer: ${a.label}` : `   Answer (in their own words):\n\n${a.other.replace(/^/gm, "   ")}`);
+    });
+  }
+  lines.push("", `Next: ${nextStep(question, status, waiter)}`);
+  return `${lines.join("\n")}\n`;
 }

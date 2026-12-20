@@ -57,6 +57,8 @@ describe("mcp", () => {
       "append_journal",
       "upload_image",
       "get_image",
+      "get_question",
+      "wait_for_answer",
       "set_status",
       "set_title",
     ]);

@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { publicOrigin } from "../auth";
+import { canWrite, publicOrigin } from "../auth";
 import type { StateStatus } from "../db/schema";
 import type { AppEnv } from "../env";
 import { guideMarkdown } from "../guide";
@@ -8,7 +8,7 @@ import { ApiError, badRequest } from "../lib/errors";
 import { notifyStatusChange } from "../notify";
 import { registerOperations, type Handlers, type Input } from "../ops/http";
 import { OPERATIONS } from "../ops/spec";
-import { openQuestion, questionJson } from "../questions";
+import { openQuestion, questionJson, questionMarkdown, readQuestion, waitDeadline, type Waiter } from "../questions";
 import {
   appendJournal,
   beyondLatest,
@@ -223,6 +223,23 @@ const handlers: Handlers = {
       journal: journal.map((e) => journalJson(e, maxChars)),
       latestSeq,
     });
+  },
+
+  getQuestion: async (c, input, actor) => {
+    const { db } = c.get("deps");
+    const id = str(input, "id");
+    const waiter = input.waiter as Waiter | undefined;
+    const { question, status } = await readQuestion(db, id, str(input, "questionId"), {
+      wait: optInt(input, "wait"),
+      waiter,
+      mayWrite: canWrite(actor, id),
+    });
+    c.header("X-Question-Status", status);
+    if (wantsMarkdown(c)) {
+      const note = question.items.length === 0 && status !== "answered" ? (await getState(db, id)).statusNote : null;
+      return markdown(c, questionMarkdown(question, status, waiter, note));
+    }
+    return c.json({ question: { ...questionJson(question), status, expiresAt: waiter ? waitDeadline(question, waiter) : null } });
   },
 
   updateState: async (c, input, actor) => {

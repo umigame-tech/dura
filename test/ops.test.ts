@@ -25,13 +25,21 @@ describe("one spec for the API, the CLI and MCP", () => {
         ["mcp", mcpTools(op)],
       ] as const) {
         expect(views.length, `${id}: ${where}`).toBeGreaterThan(0);
+        // A param may also be offered with a fixed value (wait_for_answer always waits).
         for (const p of op.params) {
-          expect(views.some((v) => v.params.includes(p)), `${id}.${p.name}: ${where}`).toBe(true);
+          expect(views.some((v) => v.params.includes(p) || p.name in v.fixed), `${id}.${p.name}: ${where}`).toBe(true);
         }
         // Each command and tool can build the request: every path param and every required param.
         for (const v of views) {
           for (const p of op.params.filter((x) => x.in === "path" || (x.required && x.default === undefined))) {
             expect(v.params, `${id} (${"command" in v ? v.command : v.tool}) takes ${p.name}`).toContain(p);
+          }
+          // A fixed value names a param of the operation and has its type.
+          for (const [name, value] of Object.entries(v.fixed)) {
+            const p = op.params.find((x) => x.name === name);
+            expect(p, `${id}: fixed ${name}`).toBeDefined();
+            expect(typeof value, `${id}: fixed ${name}`).toBe(p!.type === "integer" ? "number" : "string");
+            if (p!.enum) expect(p!.enum).toContain(value);
           }
         }
         // A command or tool must not name a param the operation does not have.

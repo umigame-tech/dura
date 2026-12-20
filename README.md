@@ -58,6 +58,8 @@ GET     /api/states/:id/journal                       ジャーナル（?after=<
 GET     /api/states/:id/journal/:seq                  ジャーナル 1 件の全文
 GET     /api/states/:id/journal/search                ジャーナルの検索（?q=, ?kind=, ?before=, ?limit=, ?maxChars=）
 POST    /api/states/:id/journal                       追記 {kind, body}、または Markdown 本文 + ?kind=
+POST    /api/states/:id/images                        画像のアップロード（本文は画像のバイト列、?alt= は返す Markdown の説明。PNG / JPEG / WebP / GIF、10 MB まで）
+GET     /api/states/:id/images/:imageId               画像の取得（バイナリ）
 GET     /api/guide                                    エージェント向けの使い方（Markdown）
 POST    /mcp                                          MCP（Streamable HTTP、下の「MCP」を参照）
 ```
@@ -225,6 +227,8 @@ Settings で次の 2 つを設定できます。
 - **Web Push**: Web UI は PWA になっています。「Enable push on this device」を押すと、その端末に通知が届きます（iPhone の場合は先にホーム画面へ追加してください）。VAPID 鍵は初回に自動生成して DB に保存します。
 - **Webhook**: ntfy、Slack、Discord、汎用 JSON の各形式に対応しています。汎用 JSON の `event` は、status の変化では `state.status_changed`、設定画面の Test ボタンでは `test` です（Test の `stateId` は実在しない見本の `example` で、`url` は設定画面を指します）。
 
+`waiting` のまま新しい問いを渡したとき（エージェントが問い直したとき）も、status が変わったときと同じく通知します（汎用 JSON の `event` は `state.status_changed` で、`previousStatus` も `waiting` です）。通知するのは `waiting` と `completed` だけなので、人間の返信で `active` に戻っても通知しません。
+
 ## 動かし方
 
 ### Node + SQLite
@@ -345,6 +349,7 @@ src/
   worker.ts         Cloudflare Workers + D1 のエントリポイント
   store.ts          State / セクション / ジャーナルの操作
   connections.ts    State どうしの Connection（向きなし、視点ごとの説明文）
+  questions.ts      waiting の質問（選択肢つきの問い）、返信の記録、待つ期限の判断
   images.ts         画像の検証と保存（保存先は R2 かファイル。image-files.ts が Node のファイル保存）
   auth.ts           Bearer トークンとセッション
   notify.ts         通知の配信（Web Push / Webhook）

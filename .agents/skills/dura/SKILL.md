@@ -111,6 +111,7 @@ S="$DURA_STATE"; AUTH="Authorization: Bearer $DURA_TOKEN"
 - **セクション**（`goal` / `design` / `plan` / `tasks` など）: 上書きする Markdown 文書。version で楽観ロックされる。
 - **ジャーナル**: 追記専用の記録。`kind` は `report`（作業報告）、`decision`（決めたこと）、`note` など。
 - **要約**: State ごとに 1 つの、再開用のジャーナルの要約。本文と、反映済みの seq（`coveredThroughSeq`）を 1 つの版として保存する。version で楽観ロックされる。
+- **画像**: State に属する画像（PNG / JPEG / WebP / GIF、1 枚 10 MB まで）。セクション・ジャーナル・要約の Markdown から `![説明](/api/states/<state>/images/<imageId>)` で表示する。作業報告にスクリーンショットを付けるときは `dura image put` で上げ、出力された Markdown を本文に入れる（MCP の `upload_image` は base64 でコンテキストを大きく使うので、CLI が使えるならそちらを使う）。エージェントは画像を削除できない（誤ってアップロードしたものは人間が Web UI から消す）。
 - **Connection**: 2 つの State をつなぐ向きのないリンク（1 組に 1 本）。説明文は「この State から見た相手」と「相手から見たこの State」の 2 つで、各 State には自分の側だけが出る。作成・編集・削除は両方の State に書き込めるトークンだけができる。
 - **status**: `active` / `waiting` / `completed` / `abandoned`。`waiting` と `completed` にすると人間のスマートフォンに通知が届く。
 

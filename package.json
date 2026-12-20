@@ -1,6 +1,6 @@
 {
   "name": "dura",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "Shared, durable state for AI agent loops: sections, append-only journal, and notifications.",
   "license": "MIT",
   "type": "module",

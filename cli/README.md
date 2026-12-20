@@ -31,6 +31,7 @@ dura search SQLite --kind decision          Search the journal, newest first (ev
 dura summary get                            Journal summary to stdout, its version and covered seq to stderr
 dura summary put --covered 41 --version 3 < summary.md  Write the summary (omit --version to create it)
 dura status waiting --note "Which name?"
+dura status waiting --note "Two things" --questions q.json  Questions with choices (a JSON file, - for stdin)
 dura title "Rewrite search (phase 2)"       Change the title of the state
 dura image put shot.png --alt "Settings"    Upload an image; prints the Markdown that shows it
 dura image get <imageId> -o shot.png        Save an image (-o - for stdout)

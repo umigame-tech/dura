@@ -29,6 +29,7 @@ REST API を正本とし、Web UI と CLI はその上に載る公式クライ�
 
 State の status は `active` / `waiting` / `completed` / `abandoned` の 4 つです。
 `waiting`（人間の判断待ち）か `completed` に変わると、Web Push と Webhook で通知します。
+`waiting` にするときは、status note に加えて複数の問い（`questions`。各問いは本文と、短いラベルと任意の説明文を持つ選択肢）を渡せます。各問いの答えは、選択肢のどれかか自由記述（「その他」）のどちらかで、すべての問いにまとめて答える形です。`waiting` に変わるたびにサーバーは「質問」を記録して ID を振り、レスポンスの `question` と `GET /api/states/:id` で返します（問いを渡さなければ status note が問いになります）。
 
 ## API
 
@@ -36,7 +37,7 @@ State の status は `active` / `waiting` / `completed` / `abandoned` の 4 つ�
 GET     /api/states                                   一覧（?status=）
 POST    /api/states                                   作成 {id?, title, status?, statusNote?, sections?}
 GET     /api/states/:id                               State・要約・全セクション・ジャーナル（?after=, ?limit=, ?maxChars=）
-PATCH   /api/states/:id                               {title?, status?, statusNote?}
+PATCH   /api/states/:id                               {title?, status?, statusNote?, questions?}（questions は waiting のときだけ）
 GET     /api/states/:id/sections/:name                セクション（ETag に version が入ります）
 PUT     /api/states/:id/sections/:name                全文の書き込み（If-Match: version）
 POST    /api/states/:id/sections/:name/replace        old/new による部分置換（If-Match 必須）
@@ -117,6 +118,7 @@ dura search SQLite --kind decision          ジャーナルを新しい順に検
 dura summary get                            要約を stdout に、version と反映済みの seq を stderr に出します
 dura summary put --covered 41 --version 3 < summary.md  要約の書き込み（新規作成のときは --version を省きます）
 dura status waiting --note "名前はどちらにしますか？"
+dura status waiting --note "2 点決めてください" --questions q.json  選択肢つきの問い（JSON ファイル、- で stdin）
 dura title "検索の書き直し（第 2 期）"          State のタイトルを変える
 dura image put shot.png --alt "設定画面"      画像をアップロードし、表示用の Markdown を stdout に出します
 dura image get <imageId> -o shot.png        画像を保存します（-o - で stdout）

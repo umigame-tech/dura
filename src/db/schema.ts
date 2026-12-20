@@ -13,6 +13,8 @@ export const states = sqliteTable(
     title: text("title").notNull(),
     status: text("status", { enum: STATE_STATUSES }).notNull().default("active"),
     statusNote: text("status_note"),
+    // The open question while the status is waiting (questions.id), else null.
+    questionId: text("question_id"),
     createdAt: text("created_at").notNull().default(now),
     updatedAt: text("updated_at").notNull().default(now),
   },
@@ -114,6 +116,39 @@ export const images = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.stateId, t.id] })],
 );
+
+// What an agent asked the human when it set the status to waiting: the items (each a question with its options),
+// and once the human replied, the answers and the seq of the journal entry that records them.
+export const questions = sqliteTable(
+  "questions",
+  {
+    stateId: text("state_id")
+      .notNull()
+      .references(() => states.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    items: text("items", { mode: "json" }).$type<QuestionItem[]>().notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull().default(now),
+    answers: text("answers", { mode: "json" }).$type<QuestionAnswer[] | null>(),
+    answeredBy: text("answered_by"),
+    answeredAt: text("answered_at"),
+    answerSeq: integer("answer_seq"),
+  },
+  (t) => [primaryKey({ columns: [t.stateId, t.id] })],
+);
+
+export interface QuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface QuestionItem {
+  text: string;
+  options: QuestionOption[];
+}
+
+/** The option chosen (its index and label), or the free text given as "Other". */
+export type QuestionAnswer = { choice: number; label: string } | { other: string };
 
 // Named bearer tokens for agents. Only the SHA-256 hash of the secret is stored.
 export const tokens = sqliteTable(

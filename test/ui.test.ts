@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { journalEntries, passkeys, pushSubscriptions, states, webhooks } from "../src/db/schema";
 import type { Deps } from "../src/env";
 import { ASSET_VERSION, contentVersion, ICON } from "../src/routes/assets";
+import { IMAGE_MAX_BYTES } from "../src/ops/spec";
 import { INLINE_SCRIPT, INLINE_SCRIPT_SHA256 } from "../src/ui/layout";
 import { SOURCE_ICON_SHA256 } from "../src/routes/icons";
 import { base64urlEncode, ID_PATTERN, SECTION_NAME_PATTERN } from "../src/lib/util";
@@ -610,6 +611,63 @@ describe("web UI", () => {
       expect(res.status, path).toBe(401);
       expect((await res.json()).error, path).toEqual({ code: "unauthorized", message: "Please log in again." });
     }
+  });
+
+  // The tests have no DOM, so this checks the markup and the served code; uploading by the button, by pasting and by
+  // dropping, the error for an SVG, the blocked submit mid-upload and no button without JS were checked by hand in Chromium.
+  it("lets the status note, journal and section textareas take images", async () => {
+    const { app, get, post } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    const state = await (await get("/s/x")).text();
+    expect(state).toMatch(/<textarea name="statusNote"[^>]* data-images="x"/);
+    expect(state).toMatch(/<textarea name="body"[^>]* data-images="x"/);
+    expect(await (await get("/s/x/sections/goal/edit")).text()).toMatch(/<textarea id="content"[^>]* data-images="x"/);
+    // A new state has no id to upload to yet.
+    expect(await (await get("/")).text()).not.toContain("data-images");
+
+    const js = await (await app.request("/static/app.js")).text();
+    expect(js).toContain(`const IMAGE_MAX_BYTES = ${IMAGE_MAX_BYTES};`);
+    expect(js).toContain('"/api/states/" + encodeURIComponent(stateId) + "/images?alt="');
+    // The button exists only once app.js runs.
+    expect(js).toContain('for (const area of document.querySelectorAll("textarea[data-images]"))');
+
+    const imageAlt = new Function(`${/function imageAlt[\s\S]*?\n}\n/.exec(js)![0]}; return imageAlt;`)() as (n: string) => string;
+    expect(imageAlt("screen shot.png")).toBe("screen shot");
+    expect(imageAlt("a]b[c\\d\ne.jpeg")).toBe("a b c d e");
+    expect(imageAlt("")).toBe("image");
+    expect(imageAlt(".png")).toBe("image");
+
+    const replacePlaceholder = new Function(`${/function replacePlaceholder[\s\S]*?\n}\n/.exec(js)![0]}; return replacePlaceholder;`)() as (
+      area: object,
+      mark: string,
+      text: string,
+    ) => boolean;
+    // A stand-in for a textarea with the two methods used.
+    const area = (value: string, start: number, end = start) => ({
+      value,
+      selectionStart: start,
+      selectionEnd: end,
+      setRangeText(text: string, from: number, to: number) {
+        this.value = this.value.slice(0, from) + text + this.value.slice(to);
+      },
+      setSelectionRange(from: number, to: number) {
+        this.selectionStart = from;
+        this.selectionEnd = to;
+      },
+    });
+    const mark = "![Uploading image 1…]()";
+    // Caret right after the placeholder: it goes after the image, with nothing selected.
+    const a = area(`ab${mark}`, 2 + mark.length);
+    expect(replacePlaceholder(a, mark, "![x](/i)")).toBe(true);
+    expect([a.value, a.selectionStart, a.selectionEnd]).toEqual(["ab![x](/i)", 10, 10]);
+    // Text typed after it keeps the caret at its end; text before it is untouched.
+    const b = area(`a${mark}cd`, 1 + mark.length + 2);
+    replacePlaceholder(b, mark, "");
+    expect([b.value, b.selectionStart]).toEqual(["acd", 3]);
+    const c = area(`a${mark}cd`, 1);
+    replacePlaceholder(c, mark, "IMG");
+    expect([c.value, c.selectionStart]).toEqual(["aIMGcd", 1]);
+    expect(replacePlaceholder(area("gone", 0), mark, "x")).toBe(false);
   });
 
   it("shows the server's error in app.js instead of the response", async () => {

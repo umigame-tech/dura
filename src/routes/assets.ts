@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../env";
+import { IMAGE_MAX_BYTES } from "../ops/spec";
 import { APPLE_TOUCH_ICON, BADGE_96, ICON_192, ICON_512, ICON_MASKABLE_512 } from "./icons";
 
 export const assets = new Hono<AppEnv>();
@@ -126,6 +127,9 @@ button.danger { background: transparent; border-color: #c4473a; color: #c4473a; 
 .diff .add::before { content: "+ "; } .diff .del::before { content: "- "; } .diff .same::before { content: "  "; }
 table.list { width: 100%; border-collapse: collapse; } table.list td, table.list th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 details summary { cursor: pointer; }
+textarea.dropping { outline: 2px dashed var(--accent); outline-offset: 2px; }
+.image-row { margin-top: -4px; }
+.image-row .flash { flex-basis: 100%; margin: 0; }
 `;
 
 const CLIENT_JS = `
@@ -259,6 +263,121 @@ document.addEventListener("click", async (ev) => {
     el.disabled = false;
   }
 });
+
+// Images: a textarea marked data-images="<state id>" takes pasted and dropped images, and gets an "Add image" button
+// below it (a file picker; phones offer the camera there too). The button is made here, so without JS there is none
+// and the form works as before. Each image is uploaded to the state and its Markdown inserted where the caret is.
+const IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif";
+const IMAGE_MAX_BYTES = ${IMAGE_MAX_BYTES};
+let uploadCount = 0;
+
+// Alt text from a file name, without its extension. Brackets, backslashes and line breaks would end the Markdown early.
+function imageAlt(name) {
+  const base = String(name || "").replace(/\\.[^.]*$/, "").replace(/[[\\]\\\\\\s]+/g, " ").trim();
+  return base || "image";
+}
+
+// Replaces the placeholder with text (empty to remove it), wherever the user's typing has moved it to. The caret keeps
+// its place in the text around it; one at or inside the placeholder goes after the new text. (setRangeText's "preserve"
+// would select the new text instead, and the next key typed would replace it.)
+function replacePlaceholder(area, mark, text) {
+  const at = area.value.indexOf(mark);
+  if (at < 0) return false;
+  const end = at + mark.length;
+  const move = (pos) => (pos >= end ? pos + text.length - mark.length : pos > at ? at + text.length : pos);
+  const start = move(area.selectionStart), stop = move(area.selectionEnd);
+  area.setRangeText(text, at, end);
+  area.setSelectionRange(start, stop);
+  return true;
+}
+
+async function uploadImage(stateId, file) {
+  if (file.size > IMAGE_MAX_BYTES) throw new Error(file.name + " is larger than 10 MB.");
+  const url = "/api/states/" + encodeURIComponent(stateId) + "/images?alt=" + encodeURIComponent(imageAlt(file.name));
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+  if (!res.ok) throw await requestError(res);
+  return (await res.json()).image.markdown;
+}
+
+async function addImages(area, files, errEl) {
+  files = [...files];
+  if (!files.length) return;
+  errEl.hidden = true;
+  // A placeholder for each image goes in at once, so the images keep their place while the user types on.
+  const marks = files.map(() => "![Uploading image " + ++uploadCount + "…]()");
+  area.focus();
+  area.setRangeText(marks.join("\\n"), area.selectionStart, area.selectionEnd, "end");
+  const form = area.form;
+  if (form) form.dataset.uploading = String(Number(form.dataset.uploading || 0) + files.length);
+  await Promise.all(files.map(async (file, i) => {
+    try {
+      replacePlaceholder(area, marks[i], await uploadImage(area.dataset.images, file));
+    } catch (err) {
+      replacePlaceholder(area, marks[i], "");
+      showError(errEl, err);
+    } finally {
+      if (form) form.dataset.uploading = String(Number(form.dataset.uploading) - 1);
+    }
+  }));
+}
+
+const hasFiles = (ev) => ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
+
+for (const area of document.querySelectorAll("textarea[data-images]")) {
+  const row = document.createElement("div");
+  row.className = "row image-row";
+  const picker = document.createElement("input");
+  picker.type = "file";
+  picker.accept = IMAGE_ACCEPT;
+  picker.multiple = true;
+  picker.hidden = true;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary";
+  button.textContent = "Add image";
+  const hint = document.createElement("span");
+  hint.className = "muted";
+  hint.textContent = "or paste or drop images into the text";
+  const errEl = document.createElement("p");
+  errEl.className = "flash error";
+  errEl.hidden = true;
+  row.append(button, picker, hint, errEl);
+  area.insertAdjacentElement("afterend", row);
+
+  button.addEventListener("click", () => picker.click());
+  picker.addEventListener("change", () => {
+    const files = [...picker.files];
+    picker.value = "";
+    addImages(area, files, errEl);
+  });
+  area.addEventListener("paste", (ev) => {
+    const files = [...((ev.clipboardData && ev.clipboardData.files) || [])].filter((f) => f.type.startsWith("image/"));
+    if (!files.length) return;
+    ev.preventDefault();
+    addImages(area, files, errEl);
+  });
+  area.addEventListener("dragover", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    area.classList.add("dropping");
+  });
+  area.addEventListener("dragleave", () => area.classList.remove("dropping"));
+  area.addEventListener("drop", (ev) => {
+    area.classList.remove("dropping");
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    addImages(area, ev.dataTransfer.files, errEl);
+  });
+  // Sending the form mid-upload would save the placeholder in place of the image.
+  if (area.form) {
+    area.form.addEventListener("submit", (ev) => {
+      if (Number(area.form.dataset.uploading || 0) > 0) {
+        ev.preventDefault();
+        showError(errEl, new Error("Wait for the images to finish uploading."));
+      }
+    });
+  }
+}
 
 // Side menu: on a wide screen the toggle collapses it (remembered in a cookie); on a narrow one it opens an overlay.
 const navToggle = document.querySelector("[data-nav-toggle]");

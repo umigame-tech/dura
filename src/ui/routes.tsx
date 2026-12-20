@@ -7,7 +7,7 @@ import type { AppEnv } from "../env";
 import { ApiError } from "../lib/errors";
 import { renderMarkdown } from "../lib/markdown";
 import { ID_PATTERN_SOURCE, nowIso, randomToken, SECTION_NAME_PATTERN_SOURCE } from "../lib/util";
-import { getVapidKeys, notifyStatusChange, pushTo, testNotification, webhookRequest } from "../notify";
+import { getVapidKeys, notifyStatusChange, pushTo, reachFetch, testNotification, UnreachableError, webhookRequest } from "../notify";
 import { passkeyCount } from "../routes/webauthn";
 import {
   appendJournal,
@@ -770,18 +770,26 @@ ui.post("/settings/webhooks/:id/delete", async (c) => {
   return c.redirect("/settings");
 });
 
+/** "Could not reach" only when the request got no response; other errors happened before sending. */
+function testFailure(target: string, err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return err instanceof UnreachableError
+    ? `Could not reach ${target}: ${message}`
+    : `Could not send a test to ${target}: ${message}`;
+}
+
 ui.post("/settings/webhooks/:id/test", async (c) => {
   const deps = c.get("deps");
   const [hook] = await deps.db.select().from(webhooks).where(eq(webhooks.id, c.req.param("id")));
   if (!hook) return c.redirect("/settings");
   try {
-    const res = await (deps.fetch ?? fetch)(webhookRequest(hook.kind, hook.url, testNotification(publicOrigin(c), HUMAN_ACTOR)));
+    const res = await reachFetch(deps.fetch ?? fetch)(webhookRequest(hook.kind, hook.url, testNotification(publicOrigin(c), HUMAN_ACTOR)));
     return settingsPage(c, {
       kind: res.ok ? "ok" : "error",
       text: res.ok ? `Sent a test to "${hook.name}".` : `"${hook.name}" responded with HTTP ${res.status}.`,
     });
   } catch (err) {
-    return settingsPage(c, { kind: "error", text: `Could not reach "${hook.name}": ${(err as Error).message}` });
+    return settingsPage(c, { kind: "error", text: testFailure(`"${hook.name}"`, err) });
   }
 });
 
@@ -810,7 +818,7 @@ ui.post("/settings/push/test", async (c) => {
       text: status < 400 ? `Sent a test to ${host}.` : `${host} responded with HTTP ${status}.`,
     });
   } catch (err) {
-    return settingsPage(c, { kind: "error", text: `Could not reach ${host}: ${(err as Error).message}` });
+    return settingsPage(c, { kind: "error", text: testFailure(host, err) });
   }
 });
 

@@ -191,7 +191,7 @@ claude mcp add --transport http dura https://dura.example.com/mcp --header "Auth
 Settings で次の 2 つを設定できます。
 
 - **Web Push**: Web UI は PWA になっています。「Enable push on this device」を押すと、その端末に通知が届きます（iPhone の場合は先にホーム画面へ追加してください）。VAPID 鍵は初回に自動生成して DB に保存します。
-- **Webhook**: ntfy、Slack、Discord、汎用 JSON の各形式に対応しています。
+- **Webhook**: ntfy、Slack、Discord、汎用 JSON の各形式に対応しています。汎用 JSON の `event` は、status の変化では `state.status_changed`、設定画面の Test ボタンでは `test` です（Test の `stateId` は実在しない見本の `example` で、`url` は設定画面を指します）。
 
 ## 動かし方
 

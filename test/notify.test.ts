@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pushSubscriptions, webhooks } from "../src/db/schema";
 import { base64urlEncode } from "../src/lib/util";
 import { setup } from "./helpers";
@@ -63,5 +63,44 @@ describe("notifications", () => {
     await call(t, "PATCH", "/api/states/s", { status: "active" });
     await flush();
     expect(requests).toHaveLength(0);
+  });
+
+  it("logs each failed delivery once", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fakeFetch = (async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes("down")) throw new TypeError("fetch failed");
+        return new Response(null, { status: url.includes("gone") ? 410 : 500 });
+      }) as typeof fetch;
+      const { db, call, tokenFor, flush } = await setup({ fetch: fakeFetch });
+      await db.insert(pushSubscriptions).values([
+        { endpoint: "https://push.example.com/error", ...(await uaKeys()) },
+        { endpoint: "https://push.example.com/gone", ...(await uaKeys()) },
+        { endpoint: "https://down.example.com/x", ...(await uaKeys()) },
+      ]);
+      await db.insert(webhooks).values([
+        { id: "1", name: "team", kind: "json", url: "https://hooks.example/x" },
+        { id: "2", name: "pager", kind: "json", url: "https://down.example/hook" },
+      ]);
+
+      const t = await tokenFor("orchestrator");
+      await call(t, "POST", "/api/states", { id: "s", title: "S" });
+      await call(t, "PATCH", "/api/states/s", { status: "completed" });
+      await flush();
+
+      const lines = warn.mock.calls.map((args) => args.map(String).join(" ")).sort();
+      // Push and webhooks report a network failure the same way; an expired subscription (410) is removed without a warning.
+      expect(lines).toEqual([
+        "dura: notification failed: UnreachableError: fetch failed",
+        "dura: notification failed: UnreachableError: fetch failed",
+        "dura: push to push.example.com failed with HTTP 500",
+        'dura: webhook "team" failed with HTTP 500',
+      ]);
+      const subs = await db.select().from(pushSubscriptions);
+      expect(subs.map((s) => s.endpoint).sort()).toEqual(["https://down.example.com/x", "https://push.example.com/error"]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

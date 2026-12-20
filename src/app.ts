@@ -132,7 +132,6 @@ function errorResponse(
   return c.json({ error: { code, message, ...details } }, status);
 }
 
-
 const isApiPath = (path: string) => path.startsWith("/api/") || path.startsWith("/auth/") || path === "/mcp";
 
 function htmlError(c: Context<AppEnv>, status: ContentfulStatusCode, code: string, message: string) {

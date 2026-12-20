@@ -695,7 +695,7 @@ describe("web UI", () => {
       expect([view.getUint32(16), view.getUint32(20)]).toEqual([size, size]);
     }
 
-    // Fails when ICON changed without rerunning scripts/render-icons.cjs.
+    // Fails when ICON changed without rerunning scripts/render-icons.ts.
     expect(createHash("sha256").update(ICON).digest("hex")).toBe(SOURCE_ICON_SHA256);
 
     const html = await (await app.request("/setup")).text();

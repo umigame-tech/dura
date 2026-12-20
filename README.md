@@ -30,6 +30,7 @@ REST API を正本とし、Web UI と CLI はその上に載る公式クライ�
 State の status は `active` / `waiting` / `completed` / `abandoned` の 4 つです。
 `waiting`（人間の判断待ち）か `completed` に変わると、Web Push と Webhook で通知します。
 `waiting` にするときは、status note に加えて複数の問い（`questions`。各問いは本文と、短いラベルと任意の説明文を持つ選択肢）を渡せます。各問いの答えは、選択肢のどれかか自由記述（「その他」）のどちらかで、すべての問いにまとめて答える形です。`waiting` に変わるたびにサーバーは「質問」を記録して ID を振り、レスポンスの `question` と `GET /api/states/:id` で返します（問いを渡さなければ status note が問いになります）。
+人間は Web UI の State の画面で、各問いの選択肢か「Other」（自由記述、画像も貼れる）を選んで返信します。返信は問いと答えをまとめた `decision` としてジャーナルに追記され、status は `active` に戻り、status note は消えます。
 
 ## API
 

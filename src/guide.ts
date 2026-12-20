@@ -196,7 +196,8 @@ in \`--note\`; use \`completed\` with a short summary when all goal criteria are
 To offer choices, pass the questions as a JSON file (\`-\` reads stdin). Each question has its text and
 options (a short label and an optional description); each question takes one answer, a choice or the
 human's own words, and all of them are answered at once. Setting \`waiting\` opens a question and prints its id
-(without \`--questions\`, the status note is the question):
+(without \`--questions\`, the status note is the question). The human replies on the state's page in the Web UI;
+the reply is appended to the journal as a \`decision\` and the status goes back to \`active\`:
 
     dura status waiting --note "Two things to decide." --questions - <<'JSON'
     [{"text": "Which name?", "options": [{"label": "dura"}, {"label": "agent-state", "description": "longer"}]},

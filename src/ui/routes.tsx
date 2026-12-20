@@ -2,13 +2,24 @@ import { count, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { createToken, endSession, HUMAN_ACTOR, listTokens, publicOrigin, revokeToken, type Token } from "../auth";
-import { passkeys, pushSubscriptions, STATE_STATUSES, webhooks, WEBHOOK_KINDS, type StateStatus, type WebhookKind } from "../db/schema";
+import {
+  passkeys,
+  pushSubscriptions,
+  STATE_STATUSES,
+  webhooks,
+  WEBHOOK_KINDS,
+  type QuestionItem,
+  type StateStatus,
+  type WebhookKind,
+} from "../db/schema";
 import type { AppEnv } from "../env";
 import { deleteImage, imageMarkdown, imagePath, listImages } from "../images";
-import { ApiError } from "../lib/errors";
+import { ApiError, badRequest } from "../lib/errors";
 import { renderMarkdown } from "../lib/markdown";
 import { ID_PATTERN_SOURCE, nowIso, randomToken, SECTION_NAME_PATTERN_SOURCE } from "../lib/util";
 import { getVapidKeys, notifyStatusChange, pushTo, reachFetch, testNotification, UnreachableError, webhookRequest } from "../notify";
+import { QUESTION_LIMITS } from "../ops/spec";
+import { answerQuestion, getQuestion, openQuestion, type Question } from "../questions";
 import { passkeyCount } from "../routes/webauthn";
 import {
   appendJournal,
@@ -233,6 +244,7 @@ ui.get("/s/:id", async (c) => {
   const sectionParam = c.req.query("section");
   const currentName = sectionParam ?? sections[0]?.name;
   const current = sections.find((s) => s.name === currentName);
+  const question = await openQuestion(db, state);
 
   return page(
     c,
@@ -249,6 +261,7 @@ ui.get("/s/:id", async (c) => {
           {state.status === "waiting" && <strong>An agent is waiting for your decision.</strong>}
         </div>
         {state.statusNote ? <Markdown source={state.statusNote} /> : <p class="muted">No status note.</p>}
+        {question && <ReplyForm stateId={id} question={question} />}
         <details>
           <summary class="muted">Change status</summary>
           <form class="stack" method="post" action={`/s/${encodeURIComponent(id)}/status`}>
@@ -336,6 +349,88 @@ ui.get("/s/:id", async (c) => {
   );
 });
 
+/**
+ * The reply to the open question: for each item its choices and an "Other" answer in the human's own words, always
+ * offered; for a question without items (the status note is the question), only their own words. Every item must be
+ * answered. Without JS the human picks "Other" themselves; app.js picks it once they type in its text.
+ */
+function ReplyForm(props: { stateId: string; question: Question }) {
+  const { stateId, question } = props;
+  const items: (QuestionItem | undefined)[] = question.items.length > 0 ? question.items : [undefined];
+  return (
+    <form class="stack reply" method="post" action={`/s/${encodeURIComponent(stateId)}/questions/${encodeURIComponent(question.id)}/answer`}>
+      <h2>Reply</h2>
+      {items.map((item, i) =>
+        item ? (
+          <fieldset class="question">
+            <legend>
+              {items.length > 1 ? `${i + 1}. ` : ""}
+              {item.text}
+            </legend>
+            {item.options.map((o, j) => (
+              <label class="choice">
+                <input type="radio" name={`a${i}`} value={String(j)} required />
+                <span>
+                  {o.label}
+                  {o.description && <span class="muted description">{o.description}</span>}
+                </span>
+              </label>
+            ))}
+            <label class="choice">
+              <input type="radio" name={`a${i}`} value="other" required data-other={`o${i}`} />
+              <span>Other</span>
+            </label>
+            <textarea
+              name={`o${i}`}
+              id={`o${i}`}
+              class="short"
+              maxlength={QUESTION_LIMITS.other}
+              placeholder="Your own answer (choose Other)"
+              aria-label={`Other answer to ${item.text}`}
+              data-images={stateId}
+            ></textarea>
+          </fieldset>
+        ) : (
+          <>
+            <input type="hidden" name={`a${i}`} value="other" />
+            <textarea
+              name={`o${i}`}
+              class="short"
+              required
+              maxlength={QUESTION_LIMITS.other}
+              placeholder="Your answer"
+              aria-label="Your answer"
+              data-images={stateId}
+            ></textarea>
+          </>
+        ),
+      )}
+      <div>
+        <button type="submit">Send reply</button>
+      </div>
+    </form>
+  );
+}
+
+/** The answers from the reply form, as answerQuestion takes them (it checks them against the question too). */
+export function replyAnswers(question: Question, f: Record<string, string>): QuestionAnswerInput[] {
+  const count = Math.max(question.items.length, 1);
+  return Array.from({ length: count }, (_, i) => {
+    const which = count > 1 ? `question ${i + 1}` : "the question";
+    const picked = f[`a${i}`] ?? "";
+    const other = crlfToLf(f[`o${i}`] ?? "");
+    // Without JS, the human may write their own answer without picking "Other".
+    if (picked === "other" || (picked === "" && other.trim())) {
+      if (!other.trim()) throw badRequest(`Write your own answer to ${which}, or pick one of its choices.`);
+      return { other };
+    }
+    if (/^\d+$/.test(picked)) return { choice: Number(picked) };
+    throw badRequest(`Answer every question: pick a choice or write your own answer to ${which}.`);
+  });
+}
+
+type QuestionAnswerInput = { choice: number } | { other: string };
+
 function SectionView(props: { stateId: string; section: Section }) {
   const { stateId, section } = props;
   return (
@@ -371,6 +466,17 @@ ui.post("/s/:id/status", async (c) => {
   );
   notifyStatusChange(deps, state, previous, HUMAN_ACTOR, publicOrigin(c));
   return c.redirect(stateUrl(id));
+});
+
+ui.post("/s/:id/questions/:questionId/answer", async (c) => {
+  const deps = c.get("deps");
+  const id = c.req.param("id");
+  const questionId = c.req.param("questionId");
+  const f = await form(c);
+  const question = await getQuestion(deps.db, id, questionId);
+  const { state, previous, entry } = await answerQuestion(deps.db, id, questionId, replyAnswers(question, f), HUMAN_ACTOR);
+  notifyStatusChange(deps, state, previous, HUMAN_ACTOR, publicOrigin(c));
+  return c.redirect(`${stateUrl(id)}#j${entry.seq}`);
 });
 
 ui.post("/s/:id/journal", async (c) => {

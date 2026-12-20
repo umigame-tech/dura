@@ -129,7 +129,7 @@ table.list { width: 100%; border-collapse: collapse; } table.list td, table.list
 details summary { cursor: pointer; }
 textarea.dropping { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .image-row { margin-top: -4px; }
-.image-row .flash { flex-basis: 100%; margin: 0; }
+.image-row .flash { flex-basis: 100%; margin: 0; white-space: pre-line; }
 `;
 
 const CLIENT_JS = `
@@ -266,20 +266,19 @@ document.addEventListener("click", async (ev) => {
 
 // Images: a textarea marked data-images="<state id>" takes pasted and dropped images, and gets an "Add image" button
 // below it (a file picker; phones offer the camera there too). The button is made here, so without JS there is none
-// and the form works as before. Each image is uploaded to the state and its Markdown inserted where the caret is.
+// and the form works as before. Each image is uploaded to the state and its Markdown inserted where the caret is
+// (for a drop too: the caret, not the point of the drop).
 const IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif";
 const IMAGE_MAX_BYTES = ${IMAGE_MAX_BYTES};
+const WAIT_FOR_UPLOADS = "Wait for the images to finish uploading.";
 let uploadCount = 0;
 
-// Alt text from a file name, without its extension. Brackets, backslashes and line breaks would end the Markdown early.
-function imageAlt(name) {
-  const base = String(name || "").replace(/\\.[^.]*$/, "").replace(/[[\\]\\\\\\s]+/g, " ").trim();
-  return base || "image";
-}
+// Alt text from a file name: the name without its extension. The server makes it safe for Markdown.
+const imageAlt = (name) => String(name || "").replace(/\\.[^.]*$/, "");
 
-// Replaces the placeholder with text (empty to remove it), wherever the user's typing has moved it to. The caret keeps
-// its place in the text around it; one at or inside the placeholder goes after the new text. (setRangeText's "preserve"
-// would select the new text instead, and the next key typed would replace it.)
+// Replaces the placeholder with text, wherever the user's typing has moved it to. The caret keeps its place in the
+// text around it; one at or inside the placeholder goes after the new text. (setRangeText's "preserve" would select
+// the new text instead, and the next key typed would replace it.) Returns false when the placeholder is gone.
 function replacePlaceholder(area, mark, text) {
   const at = area.value.indexOf(mark);
   if (at < 0) return false;
@@ -291,8 +290,12 @@ function replacePlaceholder(area, mark, text) {
   return true;
 }
 
+// Removes a placeholder, with the line break that separated it from the next or the previous one.
+const removePlaceholder = (area, mark) =>
+  replacePlaceholder(area, mark + "\\n", "") || replacePlaceholder(area, "\\n" + mark, "") || replacePlaceholder(area, mark, "");
+
 async function uploadImage(stateId, file) {
-  if (file.size > IMAGE_MAX_BYTES) throw new Error(file.name + " is larger than 10 MB.");
+  if (file.size > IMAGE_MAX_BYTES) throw new Error(file.name + " is larger than " + IMAGE_MAX_BYTES / 1024 / 1024 + " MB.");
   const url = "/api/states/" + encodeURIComponent(stateId) + "/images?alt=" + encodeURIComponent(imageAlt(file.name));
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
   if (!res.ok) throw await requestError(res);
@@ -309,19 +312,25 @@ async function addImages(area, files, errEl) {
   area.setRangeText(marks.join("\\n"), area.selectionStart, area.selectionEnd, "end");
   const form = area.form;
   if (form) form.dataset.uploading = String(Number(form.dataset.uploading || 0) + files.length);
+  const failures = [];
   await Promise.all(files.map(async (file, i) => {
     try {
-      replacePlaceholder(area, marks[i], await uploadImage(area.dataset.images, file));
+      const markdown = await uploadImage(area.dataset.images, file);
+      // If the placeholder was edited away meanwhile, the image still goes in, at the caret, rather than being lost.
+      if (!replacePlaceholder(area, marks[i], markdown)) area.setRangeText(markdown, area.selectionStart, area.selectionEnd, "end");
     } catch (err) {
-      replacePlaceholder(area, marks[i], "");
-      showError(errEl, err);
+      removePlaceholder(area, marks[i]);
+      failures.push(err.message || String(err));
     } finally {
       if (form) form.dataset.uploading = String(Number(form.dataset.uploading) - 1);
     }
   }));
+  if (failures.length) showError(errEl, new Error(failures.join("\\n")));
+  else if (errEl.textContent === WAIT_FOR_UPLOADS) errEl.hidden = true;
 }
 
 const hasFiles = (ev) => ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
+const imageFiles = (files) => [...(files || [])].filter((f) => f.type.startsWith("image/"));
 
 for (const area of document.querySelectorAll("textarea[data-images]")) {
   const row = document.createElement("div");
@@ -351,7 +360,9 @@ for (const area of document.querySelectorAll("textarea[data-images]")) {
     addImages(area, files, errEl);
   });
   area.addEventListener("paste", (ev) => {
-    const files = [...((ev.clipboardData && ev.clipboardData.files) || [])].filter((f) => f.type.startsWith("image/"));
+    // Text copied from a document, a spreadsheet or a web page often comes with a picture of itself: paste the text.
+    if (!ev.clipboardData || ev.clipboardData.types.includes("text/plain")) return;
+    const files = imageFiles(ev.clipboardData.files);
     if (!files.length) return;
     ev.preventDefault();
     addImages(area, files, errEl);
@@ -366,14 +377,16 @@ for (const area of document.querySelectorAll("textarea[data-images]")) {
     area.classList.remove("dropping");
     if (!hasFiles(ev)) return;
     ev.preventDefault();
-    addImages(area, ev.dataTransfer.files, errEl);
+    const files = imageFiles(ev.dataTransfer.files);
+    if (files.length) addImages(area, files, errEl);
+    else showError(errEl, new Error("Only images can be dropped here."));
   });
   // Sending the form mid-upload would save the placeholder in place of the image.
   if (area.form) {
     area.form.addEventListener("submit", (ev) => {
       if (Number(area.form.dataset.uploading || 0) > 0) {
         ev.preventDefault();
-        showError(errEl, new Error("Wait for the images to finish uploading."));
+        showError(errEl, new Error(WAIT_FOR_UPLOADS));
       }
     });
   }

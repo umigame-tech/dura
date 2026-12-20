@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { version } from "../package.json";
-import { versionFromEtag, writtenMessage } from "../../src/ops/messages";
+import { parseMarkdownError, versionFromEtag, writtenMessage } from "../../src/ops/messages";
 import { cliCommands, fillPath, flagOf, ifMatchHeader, isSummaryOperation, jsonBody, operations, queryString, RESUME, type Operation, type OperationId, type Param } from "../../src/ops/spec";
 
 /** Everything the CLI touches outside itself, so tests can run it against an in-process app. */
@@ -89,8 +89,8 @@ function parseError(status: number, text: string): ApiErrorBody {
   } catch {
     // Not JSON: the Markdown error format, a proxy, or a misconfigured URL.
   }
-  const md = /^Error \(([a-z_]+)\): ([\s\S]*)$/.exec(text.trim());
-  if (md) return { code: md[1]!, message: md[2]! };
+  const md = parseMarkdownError(text);
+  if (md) return md;
   return { code: `http_${status}`, message: text.trim().slice(0, 500) || `HTTP ${status} with an empty body.` };
 }
 

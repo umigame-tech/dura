@@ -8,6 +8,7 @@ import { publicOrigin, resolveActor } from "./auth";
 import type { AppEnv, Deps } from "./env";
 import { ApiError } from "./lib/errors";
 import { handleMcp } from "./mcp";
+import { markdownError } from "./ops/messages";
 import { api, wantsMarkdown } from "./routes/api";
 import { assets } from "./routes/assets";
 import { authRoutes } from "./routes/webauthn";
@@ -119,7 +120,7 @@ export function createApp(deps: Deps) {
   return app;
 }
 
-/** An error as JSON, or as one line of text when Markdown was asked for (the same choice as a successful response). */
+/** An error as JSON, or as text when Markdown was asked for (the same choice as a successful response). */
 function errorResponse(
   c: Context<AppEnv>,
   status: ContentfulStatusCode,
@@ -127,12 +128,11 @@ function errorResponse(
   message: string,
   details?: Record<string, unknown>,
 ) {
-  if (wantsMarkdown(c)) return c.text(`Error (${code}): ${message}\n`, status);
+  if (wantsMarkdown(c)) return c.text(markdownError(code, message, details), status);
   return c.json({ error: { code, message, ...details } }, status);
 }
 
 const isApiPath = (path: string) => path.startsWith("/api/") || path.startsWith("/auth/") || path === "/mcp";
-
 
 function htmlError(c: Context<AppEnv>, status: ContentfulStatusCode, code: string, message: string) {
   try {
@@ -150,7 +150,7 @@ function htmlError(c: Context<AppEnv>, status: ContentfulStatusCode, code: strin
   } catch (err) {
     // An error page that fails to render must not hide the original error.
     console.error(err);
-    return c.text(`Error (${code}): ${message}\n`, status);
+    return c.text(markdownError(code, message), status);
   }
 }
 

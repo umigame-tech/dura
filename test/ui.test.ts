@@ -27,14 +27,16 @@ async function loggedIn(overrides: Partial<Deps> = {}) {
 describe("web UI", () => {
   it("sends visitors to setup, then login", async () => {
     const { app, db } = await setup();
-    expect((await app.request("/")).headers.get("Location")).toBe("/login");
+    // A browser asks for HTML when it opens a page.
+    const page = (path: string) => app.request(path, { headers: { Accept: "text/html" } });
+    expect((await page("/")).headers.get("Location")).toBe("/login");
     expect((await app.request("/login")).headers.get("Location")).toBe("/setup");
     const setupPage = await (await app.request("/setup")).text();
     expect(setupPage).toContain("setup-token");
 
     await db.insert(passkeys).values({ id: "cred", name: "laptop", publicKey: "x" });
     expect((await app.request("/setup")).headers.get("Location")).toBe("/login");
-    expect((await app.request("/s/x")).headers.get("Location")).toBe("/login?next=%2Fs%2Fx");
+    expect((await page("/s/x")).headers.get("Location")).toBe("/login?next=%2Fs%2Fx");
   });
 
   it("rejects the first passkey registration without the setup token", async () => {
@@ -499,11 +501,13 @@ describe("web UI", () => {
     expect(post.headers.get("Location")).toBe("/login");
 
     // fetch() from app.js (Preview, passkeys, push) would follow a redirect and take the login page for its answer.
-    for (const [path, type, body] of [
-      ["/preview", "text/plain", "# a"],
-      ["/push/subscribe", "application/json", "{}"],
+    for (const [method, path, type, body] of [
+      ["POST", "/preview", "text/plain", "# a"],
+      ["POST", "/push/subscribe", "application/json", "{}"],
+      ["GET", "/push/key", undefined, undefined],
     ] as const) {
-      const res = await app.request(path, { method: "POST", headers: { Origin: ORIGIN, "Content-Type": type }, body });
+      const headers: Record<string, string> = { Accept: "*/*", Origin: ORIGIN, ...(type && { "Content-Type": type }) };
+      const res = await app.request(path, { method, headers, body });
       expect(res.status, path).toBe(401);
       expect((await res.json()).error, path).toEqual({ code: "unauthorized", message: "Please log in again." });
     }
@@ -513,6 +517,7 @@ describe("web UI", () => {
     const { app } = await setup();
     const js = await (await app.request("/static/app.js")).text();
     expect(js).toContain('if (!res.ok) throw await requestError(res);\n      const target');
+    expect(js).toContain("if (!keyRes.ok) throw await requestError(keyRes);");
     const source = /async function requestError[\s\S]*?\n}\n/.exec(js)![0];
     const requestError = new Function(`${source}; return requestError;`)() as (res: Response) => Promise<Error>;
     const unauthorized = Response.json({ error: { code: "unauthorized", message: "Please log in again." } }, { status: 401 });

@@ -201,7 +201,9 @@ async function enablePush(statusEl) {
   if (perm !== "granted") throw new Error("Notification permission was not granted.");
   const reg = await navigator.serviceWorker.register("/sw.js");
   await navigator.serviceWorker.ready;
-  const { publicKey } = await fetch("/push/key").then((r) => r.json());
+  const keyRes = await fetch("/push/key");
+  if (!keyRes.ok) throw await requestError(keyRes);
+  const { publicKey } = await keyRes.json();
   let sub = await reg.pushManager.getSubscription();
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBuf(publicKey) });
   const json = sub.toJSON();

@@ -90,10 +90,14 @@ ui.post("/logout", async (c) => {
   return c.redirect("/login");
 });
 
-// Everything below requires the owner's session.
+// Pages and form posts from a browser ask for HTML; fetch() from app.js (preview, push) does not, and keeps the JSON.
+export const wantsHtml = (c: Context<AppEnv>) => /text\/html/.test(c.req.header("Accept") ?? "");
+
+// Everything below requires the owner's session. A page goes to the login page; fetch() from app.js gets a 401 and its
+// JSON, since it would follow a redirect and take the login page for its answer.
 ui.use("*", async (c, next) => {
   if (c.get("actor")?.type !== "owner") {
-    if (c.req.method === "GET") {
+    if (c.req.method === "GET" && wantsHtml(c)) {
       const next = c.req.path === "/" ? "" : `?next=${encodeURIComponent(c.req.path + (new URL(c.req.url).search || ""))}`;
       return c.redirect(`/login${next}`);
     }

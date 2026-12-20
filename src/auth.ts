@@ -5,7 +5,7 @@ import type { DB } from "./db";
 import { sessions, tokens } from "./db/schema";
 import type { AppEnv } from "./env";
 import { ApiError } from "./lib/errors";
-import { nowIso, randomToken, sha256 } from "./lib/util";
+import { ID_PATTERN, nowIso, randomToken, sha256 } from "./lib/util";
 
 export const HUMAN_ACTOR = "human";
 const SESSION_COOKIE = "dura_session";
@@ -29,13 +29,19 @@ export async function createToken(
   if (input.scope !== "read" && input.scope !== "write") {
     throw new ApiError(400, "bad_request", "scope must be read or write.");
   }
+  // A limit that no state ID can match would leave a token that can do nothing. The state need not exist yet.
+  const stateIds = [...new Set((input.stateIds ?? []).map((s) => s.trim()))];
+  const invalid = stateIds.filter((s) => !ID_PATTERN.test(s));
+  if (invalid.length > 0) {
+    throw new ApiError(400, "bad_request", `Not a valid state ID: ${invalid.map((s) => JSON.stringify(s)).join(", ")}.`);
+  }
   const secret = `dura_${randomToken(24)}`;
   const id = randomToken(9);
   await db.insert(tokens).values({
     id,
     name,
     scope: input.scope,
-    stateIds: input.stateIds && input.stateIds.length > 0 ? input.stateIds : null,
+    stateIds: stateIds.length > 0 ? stateIds : null,
     tokenHash: await sha256(secret),
     createdAt: nowIso(),
   });

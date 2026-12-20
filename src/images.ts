@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { DB } from "./db";
 import { images } from "./db/schema";
 import { ApiError, badRequest, notFound, tooLarge } from "./lib/errors";
@@ -79,6 +79,9 @@ export const imagePath = (stateId: string, imageId: string) =>
 export const imageMarkdown = (image: Image, alt = "image") =>
   `![${alt.replace(/[[\]\\\s]+/g, " ").trim() || "image"}](${imagePath(image.stateId, image.id)})`;
 
+const imageNotFound = (stateId: string, imageId: string) =>
+  new ApiError(404, "image_not_found", `Image "${imageId}" of state "${stateId}" was not found.`);
+
 const imageKey = (stateId: string, imageId: string) => `${stateId}/${imageId}`;
 
 function requireStore(store: ImageStore | undefined): ImageStore {
@@ -124,9 +127,40 @@ export async function getImage(db: DB, store: ImageStore | undefined, stateId: s
     .where(and(eq(images.stateId, stateId), eq(images.id, imageId)));
   if (!image) {
     await getState(db, stateId);
-    throw new ApiError(404, "image_not_found", `Image "${imageId}" of state "${stateId}" was not found.`);
+    throw imageNotFound(stateId, imageId);
   }
   const data = await blobs.get(imageKey(stateId, imageId));
   if (!data) throw notFound(`The stored bytes of image "${imageId}"`);
   return { image, data };
+}
+
+/** A state's images, newest first. */
+export async function listImages(db: DB, stateId: string): Promise<Image[]> {
+  await getState(db, stateId);
+  return db.select().from(images).where(eq(images.stateId, stateId)).orderBy(desc(images.createdAt), desc(images.id));
+}
+
+/**
+ * Deletes an image for good. Only the human does this, from the web UI, for an image uploaded by mistake:
+ * Markdown that still shows it then shows a broken image. Resolves to whether the stored bytes were removed too.
+ */
+export async function deleteImage(db: DB, store: ImageStore | undefined, stateId: string, imageId: string): Promise<{ bytesRemoved: boolean }> {
+  const blobs = requireStore(store);
+  const [image] = await db
+    .delete(images)
+    .where(and(eq(images.stateId, stateId), eq(images.id, imageId)))
+    .returning();
+  if (!image) {
+    await getState(db, stateId);
+    throw imageNotFound(stateId, imageId);
+  }
+  // The row first: a row without bytes would list an image that cannot be shown. Bytes left behind by a failed
+  // delete can no longer be reached through dura, but the human is told, since they may have wanted them gone.
+  try {
+    await blobs.delete(imageKey(stateId, imageId));
+    return { bytesRemoved: true };
+  } catch (e) {
+    console.error(`Could not remove the stored bytes of deleted image ${imageKey(stateId, imageId)}`, e);
+    return { bytesRemoved: false };
+  }
 }

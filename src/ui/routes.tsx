@@ -4,6 +4,7 @@ import { getCookie } from "hono/cookie";
 import { createToken, endSession, HUMAN_ACTOR, listTokens, publicOrigin, revokeToken, type Token } from "../auth";
 import { passkeys, pushSubscriptions, STATE_STATUSES, webhooks, WEBHOOK_KINDS, type StateStatus, type WebhookKind } from "../db/schema";
 import type { AppEnv } from "../env";
+import { deleteImage, imageMarkdown, imagePath, listImages } from "../images";
 import { ApiError } from "../lib/errors";
 import { renderMarkdown } from "../lib/markdown";
 import { ID_PATTERN_SOURCE, nowIso, randomToken, SECTION_NAME_PATTERN_SOURCE } from "../lib/util";
@@ -239,7 +240,7 @@ ui.get("/s/:id", async (c) => {
     <>
       <h1>{state.title}</h1>
       <p class="muted">
-        {state.id} · updated <Time iso={state.updatedAt} />
+        {state.id} · updated <Time iso={state.updatedAt} /> · <a href={`/s/${encodeURIComponent(id)}/images`}>Images</a>
       </p>
 
       <div class={`card status-box ${state.status}`}>
@@ -377,6 +378,84 @@ ui.post("/s/:id/journal", async (c) => {
   const f = await form(c);
   const entry = await appendJournal(c.get("deps").db, id, HUMAN_ACTOR, f.kind || "note", crlfToLf(f.body ?? ""));
   return c.redirect(`${stateUrl(id)}#j${entry.seq}`);
+});
+
+// ---------------------------------------------------------------------------
+// Images
+
+const formatSize = (bytes: number) =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+ui.get("/s/:id/images", async (c) => {
+  const { db, images } = c.get("deps");
+  const id = c.req.param("id");
+  const state = await getState(db, id);
+  const rows = await listImages(db, id);
+  const deleted = c.req.query("deleted");
+  return page(
+    c,
+    `Images of ${state.title}`,
+    <>
+      <p>
+        <a href={stateUrl(id)}>← {state.title}</a>
+      </p>
+      <h1>Images</h1>
+      {deleted === "1" && <Flash kind="ok">Deleted the image.</Flash>}
+      {deleted === "bytes-left" && (
+        <Flash kind="error">
+          Deleted the image from the list, but its stored bytes could not be removed. The server log names the file or R2
+          object to remove by hand.
+        </Flash>
+      )}
+      {!images && (
+        <Flash kind="error">
+          This server has no image storage, so images cannot be shown or deleted. Workers need an R2 bucket bound as IMAGES (see
+          the README).
+        </Flash>
+      )}
+      <p class="muted">
+        Images uploaded to this state, newest first. Copy an image's Markdown to show it elsewhere in the state. Images are
+        never deleted automatically; delete one only if it was uploaded by mistake.
+      </p>
+      {rows.length === 0 && <p class="muted">No images yet.</p>}
+      <ul class="image-list">
+        {rows.map((image) => (
+          <li class="card" id={`image-${image.id}`}>
+            <a href={imagePath(id, image.id)}>
+              <img src={imagePath(id, image.id)} alt={`Image ${image.id}`} loading="lazy" />
+            </a>
+            <div class="image-meta">
+              <div class="muted">
+                {image.id} · {image.contentType} · {formatSize(image.size)} · {image.createdBy} · <Time iso={image.createdAt} />
+              </div>
+              <code class="secret">{imageMarkdown(image)}</code>
+              {images && (
+                <details>
+                  <summary class="muted">Delete…</summary>
+                  <form method="post" action={`/s/${encodeURIComponent(id)}/images/${encodeURIComponent(image.id)}/delete`}>
+                    <p>
+                      Sections, journal entries and earlier versions that show this image will show a broken image. Browsers that
+                      have already shown it may keep showing it from their cache. This cannot be undone.
+                    </p>
+                    <button class="danger" type="submit">
+                      Delete this image
+                    </button>
+                  </form>
+                </details>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </>,
+  );
+});
+
+ui.post("/s/:id/images/:imageId/delete", async (c) => {
+  const { db, images } = c.get("deps");
+  const { id, imageId } = c.req.param();
+  const { bytesRemoved } = await deleteImage(db, images, id, imageId);
+  return c.redirect(`/s/${encodeURIComponent(id)}/images?deleted=${bytesRemoved ? "1" : "bytes-left"}`);
 });
 
 // ---------------------------------------------------------------------------

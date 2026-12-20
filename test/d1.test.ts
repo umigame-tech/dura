@@ -20,6 +20,7 @@ import {
   putSection,
   putSummary,
   searchJournal,
+  updateState,
 } from "../src/store";
 
 // The same atomic writes as test/atomic.test.ts, on the real drizzle D1 driver (batch) against wrangler's local D1.
@@ -96,6 +97,31 @@ describe("atomic writes on D1", () => {
     const rejected = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
     expect(rejected.reason).toMatchObject({ code: "version_conflict" });
     expect((await findSection(db, "r", "plan"))?.version).toBe(2);
+  });
+
+  it("rolls back a status change when its journal entry fails", async () => {
+    await createState(db, { id: "u", title: "U" }, "me");
+    await d1.exec(
+      "CREATE TRIGGER fail_entry BEFORE INSERT ON journal_entries WHEN NEW.state_id = 'u' BEGIN SELECT RAISE(ABORT, 'entry'); END",
+    );
+    try {
+      await expect(updateState(db, "u", { status: "waiting" }, "me")).rejects.toThrow(/entry/);
+      expect((await findState(db, "u"))?.status).toBe("active");
+    } finally {
+      await d1.exec("DROP TRIGGER fail_entry");
+    }
+    expect(await count("journal_entries", "u")).toBe(0);
+  });
+
+  it("records only one of two concurrent identical status changes", async () => {
+    await createState(db, { id: "w", title: "W" }, "me");
+    const results = await Promise.all([
+      updateState(db, "w", { status: "waiting", statusNote: "Q" }, "me"),
+      updateState(db, "w", { status: "waiting", statusNote: "Q" }, "me"),
+    ]);
+    // Only one of them saw the change from active, so only one notifies.
+    expect(results.map((r) => r.previous.status).sort()).toEqual(["active", "waiting"]);
+    expect((await listJournal(db, "w")).map((e) => e.body)).toEqual(["Status changed from **active** to **waiting**.\n\nQ"]);
   });
 
   it("retries concurrent journal appends on the next seq", async () => {

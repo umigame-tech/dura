@@ -730,7 +730,7 @@ ui.post("/settings/tokens", async (c) => {
   // The form lists the states that exist, so a name that matches none is most likely a typo. (The token itself may
   // name a state that does not exist yet; see createToken.)
   // Compared in memory: an `IN (...)` with one bind per typed ID would fail past D1's 100 binds.
-  const known = new Set((await listStates(db)).map((s) => s.id));
+  const known = new Set(stateIds.length > 0 ? (await listStates(db)).map((s) => s.id) : []);
   const unknown = [...new Set(stateIds.filter((s) => !known.has(s)))];
   if (unknown.length > 0) {
     return settingsPage(c, {

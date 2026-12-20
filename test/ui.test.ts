@@ -313,6 +313,18 @@ describe("web UI", () => {
     expect(await listTokens(db)).toHaveLength(0);
   });
 
+  // On D1 an `IN (...)` with one bind per ID failed past 100 binds. These tests run on SQLite, whose limit is far
+  // higher, so this checks the answer for a long limit, not the number of binds.
+  it("reports every missing state in a long state limit", async () => {
+    const { db, post } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    const ids = ["x", ...Array.from({ length: 150 }, (_, i) => `missing-${i}`)];
+    const res = await post("/settings/tokens", { name: "codex", scope: "write", stateIds: ids.join(",") });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("No such state: missing-0, missing-1,");
+    expect(await listTokens(db)).toHaveLength(0);
+  });
+
   it("stores a token's state limit without duplicates", async () => {
     const { db, post } = await loggedIn();
     await post("/states", { title: "X", id: "x" });

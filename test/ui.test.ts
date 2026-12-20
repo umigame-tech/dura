@@ -9,7 +9,9 @@ import { IMAGE_MAX_BYTES } from "../src/ops/spec";
 import { INLINE_SCRIPT, INLINE_SCRIPT_SHA256 } from "../src/ui/layout";
 import { SOURCE_ICON_SHA256 } from "../src/routes/icons";
 import { base64urlEncode, ID_PATTERN, SECTION_NAME_PATTERN } from "../src/lib/util";
-import { createToken, listTokens } from "../src/auth";
+import { createToken, HUMAN_ACTOR, listTokens } from "../src/auth";
+import { getQuestion } from "../src/questions";
+import { getState, updateState } from "../src/store";
 import { ORIGIN, setup } from "./helpers";
 
 async function loggedIn(overrides: Partial<Deps> = {}) {
@@ -614,6 +616,122 @@ describe("web UI", () => {
     }
   });
 
+  it("lets the human reply to the open question from the state page", async () => {
+    const { db, get, post, app, cookie } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    const items = [
+      { text: "Which name?", options: [{ label: "dura" }, { label: "agent-<b>state</b>", description: "longer" }] },
+      { text: "When?", options: [{ label: "Now" }] },
+    ];
+    const { question } = await updateState(db, "x", { status: "waiting", statusNote: "Two things.", questions: items }, "agent");
+    const html = await (await get("/s/x")).text();
+    const action = `/s/x/questions/${question!.id}/answer`;
+    expect(html).toContain(`action="${action}"`);
+    expect(html).toContain("1. Which name?");
+    expect(html).toContain("agent-&lt;b&gt;state&lt;/b&gt;");
+    expect(html).toMatch(/<input type="radio" name="a0" value="1" required=""/);
+    // "Other" is always offered, with its own text that can take images.
+    expect(html).toMatch(/<input type="radio" name="a1" value="other" required="" data-other="o1"/);
+    expect(html).toMatch(/<textarea name="o1" id="o1"[^>]* data-images="x"/);
+
+    // Every question must be answered; the error is a page and nothing is recorded.
+    const browserPost = (fields: Record<string, string>) =>
+      app.request(action, {
+        method: "POST",
+        headers: { Cookie: cookie, Origin: ORIGIN, Accept: "text/html", "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(fields).toString(),
+      });
+    const missing = await browserPost({ a0: "1", o1: "  " });
+    expect(missing.status).toBe(400);
+    expect(await missing.text()).toContain("Answer every question: pick a choice or write your own answer to question 2.");
+    const blankOther = await browserPost({ a0: "1", a1: "other", o1: "" });
+    expect(await blankOther.text()).toContain("Write your own answer to question 2");
+    expect((await getState(db, "x")).status).toBe("waiting");
+
+    // Without JS, an answer written without picking "Other" counts as one; CRLF is stored as LF.
+    const res = await post(action, { a0: "1", o0: "ignored", o1: "Next week,\r\nafter the review." });
+    expect(res.status).toBe(302);
+    const state = await getState(db, "x");
+    expect(state.status).toBe("active");
+    expect(state.statusNote).toBeNull();
+    const answered = await getQuestion(db, "x", question!.id);
+    expect(answered.answers).toEqual([{ choice: 1, label: "agent-<b>state</b>" }, { other: "Next week,\nafter the review." }]);
+    expect(answered.answeredBy).toBe(HUMAN_ACTOR);
+    expect(res.headers.get("Location")).toBe(`/s/x#j${answered.answerSeq}`);
+    const after = await (await get("/s/x")).text();
+    expect(after).not.toContain(action);
+
+    // A second reply to the same question shows the first instead of an error, and records nothing.
+    const again = await post(action, { a0: "0", a1: "0" });
+    expect(again.headers.get("Location")).toBe(`/s/x#j${answered.answerSeq}`);
+    expect((await getQuestion(db, "x", question!.id)).answers).toEqual(answered.answers);
+
+    // Two replies in flight at once: one is recorded, and both show it.
+    const { question: next } = await updateState(db, "x", { status: "waiting", statusNote: "Again.", questions: items }, "agent");
+    const nextAction = `/s/x/questions/${next!.id}/answer`;
+    const both = await Promise.all([post(nextAction, { a0: "0", a1: "0" }), post(nextAction, { a0: "1", a1: "0" })]);
+    const nextSeq = (await getQuestion(db, "x", next!.id)).answerSeq;
+    expect(both.map((r) => r.headers.get("Location"))).toEqual([`/s/x#j${nextSeq}`, `/s/x#j${nextSeq}`]);
+  });
+
+  it("asks for the human's own words when the status note is the question", async () => {
+    const { db, get, post } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    await post("/s/x/status", { status: "waiting", statusNote: "Keep the logs?" });
+    const state = await getState(db, "x");
+    const html = await (await get("/s/x")).text();
+    expect(html).toContain(`action="/s/x/questions/${state.questionId}/answer"`);
+    expect(html).toContain('<input type="hidden" name="a0" value="other"/>');
+    expect(html).toMatch(/<textarea name="o0"[^>]* required/);
+    expect(html).not.toContain('type="radio"');
+    await post(`/s/x/questions/${state.questionId}/answer`, { a0: "other", o0: "Yes, for a year." });
+    const answered = await getQuestion(db, "x", state.questionId!);
+    expect(answered.answers).toEqual([{ other: "Yes, for a year." }]);
+  });
+
+  it("picks Other in app.js once the human types their own answer or adds an image", async () => {
+    const { app } = await loggedIn();
+    const js = await (await app.request("/static/app.js")).text();
+    const block = js.slice(js.indexOf("// Reply form:"), js.indexOf("// Side menu:"));
+    // Stand-ins for one question's radios ("Now", "Other") and the text of "Other".
+    type Listener = () => void;
+    const on = (el: { listeners: Record<string, Listener[]> }, type: string) => el.listeners[type]?.forEach((fn) => fn());
+    const make = (name: string, other?: string) => ({
+      name,
+      checked: false,
+      dataset: other ? { other } : {},
+      listeners: {} as Record<string, Listener[]>,
+      addEventListener(type: string, fn: Listener) {
+        (this.listeners[type] ??= []).push(fn);
+      },
+    });
+    const now = make("a0");
+    const other = make("a0", "o0");
+    const area = { ...make("o0"), value: "", required: false };
+    const document = {
+      querySelectorAll: (sel: string) => (sel.includes("data-other") ? [other] : sel.includes('name="a0"') ? [now, other] : []),
+      getElementById: (id: string) => (id === "o0" ? area : null),
+    };
+    new Function("document", block)(document);
+    expect(area.required).toBe(false);
+    // Blank text picks nothing; text picks "Other" and makes its answer required.
+    area.value = "  ";
+    on(area, "input");
+    expect(other.checked).toBe(false);
+    area.value = "Next week";
+    on(area, "input");
+    expect([other.checked, area.required]).toEqual([true, true]);
+    // Picking a choice instead drops the requirement.
+    other.checked = false;
+    now.checked = true;
+    on(now, "change");
+    expect(area.required).toBe(false);
+    // Adding an image fires input too (setRangeText does not), so it picks "Other" the same way.
+    const addImages = js.slice(js.indexOf("async function addImages"), js.indexOf("const hasFiles"));
+    expect(addImages).toMatch(/setRangeText\(marks\.join[^\n]*\n.*\n\s*area\.dispatchEvent\(new Event\("input", \{ bubbles: true \}\)\);/);
+  });
+
+
   // The tests have no DOM, so this checks the markup and runs the upload code with stand-ins. The event handlers (the
   // button, pasting with and without text, dropping), the blocked submit mid-upload and no button without JS were
   // checked by hand in Chromium.
@@ -667,6 +785,7 @@ describe("web UI", () => {
       dataset: { images: "x" },
       form: { dataset: {} as Record<string, string> },
       focus() {},
+      dispatchEvent() {},
       setRangeText(text: string, from: number, to: number, mode?: string) {
         this.value = this.value.slice(0, from) + text + this.value.slice(to);
         if (mode === "end") this.selectionStart = this.selectionEnd = from + text.length;

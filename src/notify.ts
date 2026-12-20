@@ -131,7 +131,7 @@ export function testNotification(origin: string, actor: string): Notification {
 /** Fan out to every push subscription and webhook. Never throws; failures are logged. */
 export async function deliver(deps: Deps, n: Notification): Promise<void> {
   const { db } = deps;
-  const fetchImpl = deps.fetch ?? fetch;
+  const fetchImpl = reachFetch(deps.fetch ?? fetch);
   const jobs: Promise<unknown>[] = [];
 
   const subs = await db.select().from(pushSubscriptions);

@@ -37,7 +37,7 @@ export const QUESTIONS_SCHEMA = {
       options: {
         type: "array",
         maxItems: QUESTION_LIMITS.options,
-        description: "The choices; the human can always answer in their own words (Other) instead",
+        description: "The choices; each question takes one answer, a choice or the human's own words (Other)",
         items: {
           type: "object",
           properties: {

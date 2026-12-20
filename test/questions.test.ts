@@ -127,6 +127,7 @@ describe("questions", () => {
     await db.update(states).set({ questionId: null });
     const { question } = await updateState(db, "s", { status: "waiting" }, "agent");
     expect(question?.id).toMatch(/^q_/);
+    expect((await listJournal(db, "s", {})).at(-1)?.body).toBe("Question opened (status: **waiting**).\n\nQ?");
   });
 
   it("opens a question for a state created waiting", async () => {

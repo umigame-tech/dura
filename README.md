@@ -33,7 +33,7 @@ State の status は `active` / `waiting` / `completed` / `abandoned` の 4 つ�
 `waiting`（人間の判断待ち）か `completed` に変わると、Web Push と Webhook で通知します。
 `waiting` にするときは、status note に加えて複数の問い（`questions`。各問いは本文と、短いラベルと任意の説明文を持つ選択肢）を渡せます。各問いの答えは、選択肢のどれかか自由記述（「その他」）のどちらかで、すべての問いにまとめて答える形です。`waiting` に変わるたびにサーバーは「質問」を記録して ID を振り、レスポンスの `question` と `GET /api/states/:id` で返します（問いを渡さなければ status note が問いになります）。
 人間は Web UI の State の画面で、各問いの選択肢か「Other」（自由記述、画像も貼れる）を選んで返信します。返信は問いと答えをまとめた `decision` としてジャーナルに追記され、status は `active` に戻り、status note は消えます。
-エージェントは質問の ID で返信を待ちます。CLI の `dura wait <questionId>` は 10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了します（期限切れや closed なら終了コード 3。一時的な通信エラーは次の周期で再試行します。バックグラウンドで実行すれば、待っている間モデルは動きません）。MCP の `wait_for_answer` は 1 回の呼び出しでサーバー側で最大 50 秒待ち、未回答ならもう一度呼ぶよう返します。待つ期限はサーバーが質問の作成時刻から判断し、CLI は 12 時間、MCP は 60 分です（MCP は呼ぶたびにモデルが 1 ターン動くため短くしています）。期限を過ぎると `expired` を返してセッションを終えるよう指示し、status note に「エージェントは待つのをやめた」と追記します（書き込める token のときだけ）。status は `waiting` のまま残るので、人間があとで返信すれば `active` に戻り、次のセッションはジャーナルの `decision` を読んで再開します。`dura question <questionId>` と `get_question` は、質問と答えをすぐ返します。
+エージェントは質問の ID で返信を待ちます。CLI の `dura wait <questionId>` は 10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了します（期限切れや closed なら終了コード 3。一時的な通信エラーは次の周期で再試行し、連続 30 回（約 5 分）続くとエラー（終了コード 1 か 2）で終わります。バックグラウンドで実行すれば、待っている間モデルは動きません）。MCP の `wait_for_answer` は 1 回の呼び出しでサーバー側で最大 50 秒待ち、未回答ならもう一度呼ぶよう返します。待つ期限はサーバーが質問の作成時刻から判断し、CLI は 12 時間、MCP は 60 分です（MCP は呼ぶたびにモデルが 1 ターン動くため短くしています）。期限を過ぎると `expired` を返してセッションを終えるよう指示し、status note に、エージェントが待つのをやめたことを英語で追記します（`(The agent waiting with the CLI stopped waiting for an answer to question <id> at <時刻>. ...)` の形。書き込める token のときだけ）。closed（人間が status を変えた、新しい質問に置き換わった）なら、エージェントは State を読み直します。status は `waiting` のまま残るので、人間があとで返信すれば `active` に戻り、次のセッションはジャーナルの `decision` を読んで再開します。`dura question <questionId>` と `get_question` は、質問と答えをすぐ返します。
 
 ## API
 
@@ -58,6 +58,8 @@ GET     /api/states/:id/journal                       ジャーナル（?after=<
 GET     /api/states/:id/journal/:seq                  ジャーナル 1 件の全文
 GET     /api/states/:id/journal/search                ジャーナルの検索（?q=, ?kind=, ?before=, ?limit=, ?maxChars=）
 POST    /api/states/:id/journal                       追記 {kind, body}、または Markdown 本文 + ?kind=
+POST    /api/states/:id/images                        画像のアップロード（本文は画像のバイト列、?alt= は返す Markdown の説明。PNG / JPEG / WebP / GIF、10 MB まで）
+GET     /api/states/:id/images/:imageId               画像の取得（バイナリ）
 GET     /api/guide                                    エージェント向けの使い方（Markdown）
 POST    /mcp                                          MCP（Streamable HTTP、下の「MCP」を参照）
 ```
@@ -225,6 +227,8 @@ Settings で次の 2 つを設定できます。
 - **Web Push**: Web UI は PWA になっています。「Enable push on this device」を押すと、その端末に通知が届きます（iPhone の場合は先にホーム画面へ追加してください）。VAPID 鍵は初回に自動生成して DB に保存します。
 - **Webhook**: ntfy、Slack、Discord、汎用 JSON の各形式に対応しています。汎用 JSON の `event` は、status の変化では `state.status_changed`、設定画面の Test ボタンでは `test` です（Test の `stateId` は実在しない見本の `example` で、`url` は設定画面を指します）。
 
+`waiting` のまま新しい問いを渡したとき（エージェントが問い直したとき）も、status が変わったときと同じく通知します（汎用 JSON の `event` は `state.status_changed` で、`previousStatus` も `waiting` です）。通知するのは `waiting` と `completed` だけなので、人間の返信で `active` に戻っても通知しません。
+
 ## 動かし方
 
 ### Node + SQLite
@@ -345,6 +349,7 @@ src/
   worker.ts         Cloudflare Workers + D1 のエントリポイント
   store.ts          State / セクション / ジャーナルの操作
   connections.ts    State どうしの Connection（向きなし、視点ごとの説明文）
+  questions.ts      waiting の質問（選択肢つきの問い）、返信の記録、待つ期限の判断
   images.ts         画像の検証と保存（保存先は R2 かファイル。image-files.ts が Node のファイル保存）
   auth.ts           Bearer トークンとセッション
   notify.ts         通知の配信（Web Push / Webhook）

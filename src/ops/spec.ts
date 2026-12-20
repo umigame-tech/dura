@@ -30,8 +30,9 @@ export const QUESTION_LIMITS = { items: 10, options: 10, text: 2000, label: 200,
  * How agents wait for the human's reply. The server judges the deadline from when the question was asked:
  * `dura wait` (waiter cli) polls every cliIntervalSeconds for up to cliHours, and MCP's wait_for_answer (waiter mcp)
  * holds each call for up to maxSeconds, for up to mcpMinutes in all, since every call makes the model read its context again.
+ * `dura wait` gives up after cliFailures transient failures in a row (an unreachable server, a 5xx or a 429).
  */
-export const WAIT = { maxSeconds: 50, cliIntervalSeconds: 10, cliHours: 12, mcpMinutes: 60 } as const;
+export const WAIT = { maxSeconds: 50, cliIntervalSeconds: 10, cliHours: 12, mcpMinutes: 60, cliFailures: 30 } as const;
 
 /** The limit of each description of a connection, checked by the server. */
 export const CONNECTION_LIMITS = { description: 2000 } as const;
@@ -875,7 +876,7 @@ export const OPERATIONS = {
       {
         tool: "set_status",
         description:
-          "Set the status. waiting (with what the human should know in `note`, and optionally `questions` with choices) and completed (with a summary) notify the human. " +
+          "Set the status. waiting (with what the human should know in `note`, and optionally `questions` with choices) and completed (with a summary) notify the human; while already waiting, only new `questions` notify again (a new note alone does not). " +
           "Setting waiting opens a question whose id the result gives.",
         params: ["id", "status", "statusNote", "questions"],
       },

@@ -12,7 +12,7 @@ import { api } from "./routes/api";
 import { assets } from "./routes/assets";
 import { authRoutes } from "./routes/webauthn";
 import { errorPage, INLINE_SCRIPT_SHA256 } from "./ui/layout";
-import { NAV_COOKIE, ui } from "./ui/routes";
+import { NAV_COOKIE, ui, wantsHtml } from "./ui/routes";
 
 export function createApp(deps: Deps) {
   const app = new Hono<AppEnv>();
@@ -60,7 +60,9 @@ export function createApp(deps: Deps) {
   app.onError((err, c) => {
     if (err instanceof ApiError) {
       const isApi = isApiPath(c.req.path);
-      if (!isApi && err.status === 401) return c.redirect("/login");
+      // A page or form post goes to the login page. fetch() from app.js would follow the redirect and take the login
+      // page as its answer (a 200), so it gets the 401 and its JSON.
+      if (!isApi && err.status === 401 && wantsHtml(c)) return c.redirect("/login");
       if (!isApi && wantsHtml(c)) return htmlError(c, err.status, err.code, err.message);
       if (/text\/(markdown|plain)/.test(c.req.header("Accept") ?? "")) {
         return c.text(`Error (${err.code}): ${err.message}\n`, err.status);
@@ -120,8 +122,6 @@ export function createApp(deps: Deps) {
 
 const isApiPath = (path: string) => path.startsWith("/api/") || path.startsWith("/auth/") || path === "/mcp";
 
-// Pages and form posts from a browser ask for HTML; fetch() from app.js (preview, push) does not, and keeps the JSON.
-const wantsHtml = (c: Context<AppEnv>) => /text\/html/.test(c.req.header("Accept") ?? "");
 
 function htmlError(c: Context<AppEnv>, status: ContentfulStatusCode, code: string, message: string) {
   try {

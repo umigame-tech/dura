@@ -128,9 +128,14 @@ const bufToB64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace
 
 async function postJson(url, body) {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  if (!res.ok) throw await requestError(res);
+  return res.json().catch(() => ({}));
+}
+
+// The server's JSON error message (e.g. "Please log in again." when the session has expired), else the status.
+async function requestError(res) {
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data.error && data.error.message) || "Request failed (" + res.status + ")");
-  return data;
+  return new Error((data.error && data.error.message) || "Request failed (" + res.status + ")");
 }
 
 // Where to go after logging in. Parsed like the browser will ("/\\t/host", "/\\\\host" and "javascript:" leave the site),
@@ -196,7 +201,9 @@ async function enablePush(statusEl) {
   if (perm !== "granted") throw new Error("Notification permission was not granted.");
   const reg = await navigator.serviceWorker.register("/sw.js");
   await navigator.serviceWorker.ready;
-  const { publicKey } = await fetch("/push/key").then((r) => r.json());
+  const keyRes = await fetch("/push/key");
+  if (!keyRes.ok) throw await requestError(keyRes);
+  const { publicKey } = await keyRes.json();
   let sub = await reg.pushManager.getSubscription();
   if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBuf(publicKey) });
   const json = sub.toJSON();
@@ -235,6 +242,7 @@ document.addEventListener("click", async (ev) => {
     } else if (action === "preview") {
       const src = document.getElementById(el.dataset.source).value;
       const res = await fetch("/preview", { method: "POST", headers: { "Content-Type": "text/plain" }, body: src });
+      if (!res.ok) throw await requestError(res);
       const target = document.getElementById(el.dataset.target);
       target.innerHTML = await res.text();
       target.hidden = false;

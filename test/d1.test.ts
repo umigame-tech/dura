@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import type { DB } from "../src/db";
 import * as schema from "../src/db/schema";
-import { answerQuestion, getQuestion } from "../src/questions";
+import { answerQuestion, getQuestion, readQuestion } from "../src/questions";
 import { deleteImage, getImage, listImages, r2ImageStore, uploadImage } from "../src/images";
 import {
   appendJournal,
@@ -143,6 +143,19 @@ describe("atomic writes on D1", () => {
     const decisions = (await listJournal(db, "qa")).filter((e) => e.kind === "decision");
     expect(decisions).toHaveLength(1);
     expect((await getQuestion(db, "qa", question!.id)).answerSeq).toBe(decisions[0]!.seq);
+  });
+
+  it("expires a wait once and adds that to the status note", async () => {
+    await createState(db, { id: "qx", title: "Q" }, "me");
+    const { question } = await updateState(db, "qx", { status: "waiting", statusNote: "Pick" }, "me");
+    await d1.prepare("UPDATE questions SET created_at = ? WHERE state_id = 'qx'").bind(new Date(Date.now() - 2 * 3600_000).toISOString()).run();
+    const read = () => readQuestion(db, "qx", question!.id, { waiter: "mcp", mayWrite: true });
+    const results = await Promise.all([read(), read()]);
+    expect(results.map((r) => r.status)).toEqual(["expired", "expired"]);
+    const state = await findState(db, "qx");
+    expect(state?.status).toBe("waiting");
+    expect(state?.statusNote?.match(/stopped waiting for an answer/g)).toHaveLength(1);
+    expect((await getQuestion(db, "qx", question!.id)).waitExpiredAt).not.toBeNull();
   });
 
   it("gives concurrent creates with the same title different generated ids", async () => {

@@ -179,6 +179,7 @@ export async function updateState(
           answeredBy: null,
           answeredAt: null,
           answerSeq: null,
+          waitExpiredAt: null,
         }
       : undefined;
     const questionId = question ? question.id : status === "waiting" ? previous.questionId : null;

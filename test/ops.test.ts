@@ -25,13 +25,21 @@ describe("one spec for the API, the CLI and MCP", () => {
         ["mcp", mcpTools(op)],
       ] as const) {
         expect(views.length, `${id}: ${where}`).toBeGreaterThan(0);
+        // A param may also be offered with a fixed value (wait_for_answer always waits).
         for (const p of op.params) {
-          expect(views.some((v) => v.params.includes(p)), `${id}.${p.name}: ${where}`).toBe(true);
+          expect(views.some((v) => v.params.includes(p) || p.name in v.fixed), `${id}.${p.name}: ${where}`).toBe(true);
         }
         // Each command and tool can build the request: every path param and every required param.
         for (const v of views) {
           for (const p of op.params.filter((x) => x.in === "path" || (x.required && x.default === undefined))) {
             expect(v.params, `${id} (${"command" in v ? v.command : v.tool}) takes ${p.name}`).toContain(p);
+          }
+          // A fixed value names a param of the operation and has its type.
+          for (const [name, value] of Object.entries(v.fixed)) {
+            const p = op.params.find((x) => x.name === name);
+            expect(p, `${id}: fixed ${name}`).toBeDefined();
+            expect(typeof value, `${id}: fixed ${name}`).toBe(p!.type === "integer" ? "number" : "string");
+            if (p!.enum) expect(p!.enum).toContain(value);
           }
         }
         // A command or tool must not name a param the operation does not have.
@@ -132,7 +140,8 @@ describe("one spec for the API, the CLI and MCP", () => {
     // Reading the request directly would add a param the CLI and MCP never learn about.
     const source = read("src/routes/api.ts");
     const reads = [...source.matchAll(/\breq\b[^;\n]*/g)].map((m) => m[0]);
-    expect(reads).toEqual(['req.header("Accept") ?? "") || c.req.query("format") === "md"']);
+    // The abort signal is no param: a held get_question stops when the client goes away.
+    expect(reads).toEqual(['req.header("Accept") ?? "") || c.req.query("format") === "md"', "req.raw.signal,"]);
     for (const [id, op] of operations()) {
       if (op.auth === "read" || op.auth === "write") expect(op.path, `${id} checks access to the state in its path`).toMatch(/^\/states\/:id(\/|$)/);
       const writes = op.method !== "GET";

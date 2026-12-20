@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { version } from "../package.json";
 import { parseMarkdownError, versionFromEtag, writtenMessage } from "../../src/ops/messages";
-import { cliCommands, fillPath, flagOf, ifMatchHeader, isSummaryOperation, operations, queryString, requestBody, RESUME, type Operation, type OperationId, type Param } from "../../src/ops/spec";
+import { cliCommands, fillPath, flagOf, ifMatchHeader, isSummaryOperation, operations, queryString, requestBody, RESUME, WAIT, type Fixed, type Operation, type OperationId, type Param } from "../../src/ops/spec";
 
 /** Everything the CLI touches outside itself, so tests can run it against an in-process app. */
 export interface Io {
@@ -13,6 +13,8 @@ export interface Io {
   readBytes?: (path: string) => Promise<Uint8Array>;
   /** Writes bytes to a file, or to stdout for "-" (`dura image get -o`). */
   writeBytes?: (path: string, data: Uint8Array) => Promise<void>;
+  /** Waits between the requests of `dura wait` (default: setTimeout). */
+  sleep?: (ms: number) => Promise<void>;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
 }
@@ -20,6 +22,9 @@ export interface Io {
 export const VERSION = version;
 
 export class CliError extends Error {}
+
+/** The server could not be reached (`dura wait` tries again). */
+class NetworkError extends CliError {}
 
 interface Config {
   url: string;
@@ -69,7 +74,7 @@ class Client {
       });
     } catch (err) {
       const cause = err instanceof Error ? ((err.cause as Error | undefined)?.message ?? err.message) : String(err);
-      throw new CliError(`Could not reach ${this.config.url}: ${cause}`);
+      throw new NetworkError(`Could not reach ${this.config.url}: ${cause}`);
     }
     if (init.binary && res.ok) return { res, text: "", bytes: new Uint8Array(await res.arrayBuffer()) };
     const text = await res.text();
@@ -145,6 +150,9 @@ function hint(err: ResponseError, ctx: { summary?: boolean; name?: string; state
 
 const MD = { Accept: "text/markdown" };
 
+/** How many failed requests in a row `dura wait` tolerates (at WAIT.cliIntervalSeconds apart). */
+const POLL_FAILURES = 30;
+
 /** A CLI command made from an operation of the spec. */
 interface Command {
   id: OperationId;
@@ -159,6 +167,10 @@ interface Command {
   stdin?: Param;
   usage: string;
   summary: string;
+  /** Values the command always sends. */
+  fixed: Fixed;
+  /** Repeats the request while the question is open (`dura wait`). */
+  poll: boolean;
 }
 
 const labelOf = (p: Param) => p.cli?.label ?? `<${p.name}>`;
@@ -177,6 +189,8 @@ const COMMANDS: Command[] = operations().flatMap(([id, op]) =>
       stdin: c.params.find((p) => p.cli?.stdin),
       usage: [c.command, ...positionals.map(labelOf)].join(" "),
       summary: c.summary,
+      fixed: c.fixed,
+      poll: c.poll === true,
     };
   }),
 );
@@ -442,17 +456,42 @@ export async function run(argv: string[], io: Io): Promise<number> {
     }
     if (op.anyOf && op.anyOf.every((n) => values[n] === undefined)) throw new CliError(`Pass ${names(op.anyOf).join(", ")}, or both.`);
 
+    Object.assign(values, cmd.fixed);
+
     const payload = requestBody(op, values);
     const headers = {
       ...(op.markdown === "yes" && !opts.json ? MD : {}),
       ...(payload !== undefined ? { "Content-Type": payload.contentType } : {}),
       ...ifMatchHeader(op, values),
     };
-    const res = await client.request(op.method, `${fillPath(op, values as Record<string, string | number>)}${queryString(op, values)}`, {
-      body: payload?.body,
-      headers,
-      binary: op.response === "bytes",
-    });
+    const send = () =>
+      client.request(op.method, `${fillPath(op, values as Record<string, string | number>)}${queryString(op, values)}`, {
+        body: payload?.body,
+        headers,
+        binary: op.response === "bytes",
+      });
+    let res: Awaited<ReturnType<typeof send>>;
+    if (cmd.poll) {
+      // Until the question is answered, closed or expired; the server judges the deadline. A wait lasts hours, so an
+      // unreachable server or a 5xx / 429 is tried again on the next tick (up to POLL_FAILURES times in a row).
+      const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+      const interval = WAIT.cliIntervalSeconds * 1000;
+      let failures = 0;
+      for (;;) {
+        try {
+          res = await send();
+        } catch (err) {
+          const transient = err instanceof NetworkError || (err instanceof ResponseError && (err.status >= 500 || err.status === 429));
+          if (!transient || ++failures >= POLL_FAILURES) throw err;
+          io.stderr(`dura: ${err instanceof ResponseError ? `${err.body.code} (HTTP ${err.status})` : err.message}; trying again in ${WAIT.cliIntervalSeconds} s.\n`);
+          await sleep(interval);
+          continue;
+        }
+        failures = 0;
+        if (res.res.headers.get("X-Question-Status") !== "open") break;
+        await sleep(interval);
+      }
+    } else res = await send();
     if (res.bytes) {
       const output = str("output")!;
       if (!io.writeBytes) throw new CliError("This build of the CLI cannot write binary data.");
@@ -467,6 +506,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
     if (output) output(res, io, print);
     else if (written) io.stderr(`${written}\n`);
     else print(res.text);
+    // `dura wait` exits 0 only with an answer, and 3 for a closed or expired question (1 and 2 are errors).
+    if (cmd.poll && res.res.headers.get("X-Question-Status") !== "answered") return 3;
     return 0;
   } catch (err) {
     if (err instanceof CliError) {

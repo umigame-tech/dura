@@ -26,6 +26,16 @@ export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 /** The limits of the questions an agent asks when it sets the status to waiting, checked by the server. */
 export const QUESTION_LIMITS = { items: 10, options: 10, text: 2000, label: 200, description: 1000, other: 10000 } as const;
 
+/**
+ * How agents wait for the human's reply. The server judges the deadline from when the question was asked:
+ * `dura wait` (waiter cli) polls every cliIntervalSeconds for up to cliHours, and MCP's wait_for_answer (waiter mcp)
+ * holds each call for up to maxSeconds, for up to mcpMinutes in all, since every call makes the model read its context again.
+ */
+export const WAIT = { maxSeconds: 50, cliIntervalSeconds: 10, cliHours: 12, mcpMinutes: 60 } as const;
+
+/** Where a question stands, in the X-Question-Status header and the JSON of get_question. */
+export const QUESTION_STATUSES = ["open", "answered", "closed", "expired"] as const;
+
 /** The JSON Schema of the questions, told to MCP clients. */
 export const QUESTIONS_SCHEMA = {
   type: "array",
@@ -88,6 +98,9 @@ export interface McpParam {
   /** Overrides `required` for MCP. */
   readonly required?: boolean;
 }
+
+/** Values a command or tool always sends for some params, which it then does not take from the user. */
+export type Fixed = Readonly<Record<string, string | number>>;
 
 export interface Param {
   /** The name in the HTTP request: path segment, query parameter or JSON field. */
@@ -154,6 +167,10 @@ export interface CliCommand {
   readonly summary: string;
   /** The params this command takes (default: all). */
   readonly params?: readonly string[];
+  /** Params this command always sends with these values. */
+  readonly fixed?: Fixed;
+  /** Repeat the request every WAIT.cliIntervalSeconds while the X-Question-Status header says open (`dura wait`). */
+  readonly poll?: true;
 }
 
 export interface McpTool {
@@ -161,17 +178,21 @@ export interface McpTool {
   readonly description: string;
   /** The params this tool takes (default: all). */
   readonly params?: readonly string[];
+  /** Params this tool always sends with these values. */
+  readonly fixed?: Fixed;
 }
 
 const list = <T extends object>(v: T | readonly T[]): readonly T[] => (Array.isArray(v) ? (v as readonly T[]) : [v as T]);
 
-/** The CLI commands of an operation, each with its params. */
-export const cliCommands = (op: Operation) =>
-  list(op.cli).map((c) => ({ ...c, params: op.params.filter((p) => !c.params || c.params.includes(p.name)) }));
+/** The params a command or tool takes from the user: those it names (default: all), except the fixed ones. */
+const takes = (op: Operation, v: { params?: readonly string[]; fixed?: Fixed }) =>
+  op.params.filter((p) => (!v.params || v.params.includes(p.name)) && !(v.fixed && p.name in v.fixed));
 
-/** The MCP tools of an operation, each with its params. */
-export const mcpTools = (op: Operation) =>
-  list(op.mcp).map((t) => ({ ...t, params: op.params.filter((p) => !t.params || t.params.includes(p.name)) }));
+/** The CLI commands of an operation, each with its params and the values it always sends. */
+export const cliCommands = (op: Operation) => list(op.cli).map((c) => ({ ...c, params: takes(op, c), fixed: c.fixed ?? {} }));
+
+/** The MCP tools of an operation, each with its params and the values it always sends. */
+export const mcpTools = (op: Operation) => list(op.mcp).map((t) => ({ ...t, params: takes(op, t), fixed: t.fixed ?? {} }));
 
 const stateId = {
   name: "id",
@@ -650,6 +671,69 @@ export const OPERATIONS = {
       description:
         "Read an image of the state, e.g. one shown in Markdown as ![...](/api/states/<state>/images/<imageId>); pass the last segment of that URL as imageId.",
     },
+  },
+  getQuestion: {
+    method: "GET",
+    path: "/states/:id/questions/:questionId",
+    auth: "read",
+    markdown: "yes",
+    doc: "a question and, once answered, the human's answers; `wait` holds the request until it is answered",
+    params: [
+      stateId,
+      {
+        name: "questionId",
+        type: "string",
+        in: "path",
+        required: true,
+        description: "Question id, from set_status (waiting) or the open question of show_state",
+        cli: { positional: true, label: "<questionId>" },
+      },
+      {
+        name: "wait",
+        type: "integer",
+        in: "query",
+        maximum: WAIT.maxSeconds,
+        description: `Hold the request up to this many seconds (at most ${WAIT.maxSeconds}) while the question is open`,
+        cli: { label: "<seconds>", help: `hold the request up to this many seconds (at most ${WAIT.maxSeconds}) while the question is open` },
+      },
+      {
+        name: "waiter",
+        type: "string",
+        in: "query",
+        enum: ["cli", "mcp"],
+        description:
+          `Who is waiting: the question counts as expired ${WAIT.cliHours} hours (cli) or ${WAIT.mcpMinutes} minutes (mcp) after it was asked, ` +
+          "and the server then tells the human in the status note that the agent stopped waiting",
+        cli: { label: "<cli|mcp>", help: `who is waiting: expired ${WAIT.cliHours} h (cli) or ${WAIT.mcpMinutes} min (mcp) after the question` },
+      },
+    ],
+    cli: [
+      { command: "question", summary: "Print a question and, once answered, the answers" },
+      {
+        command: "wait",
+        summary: `Wait for the answer to a question (polls every ${WAIT.cliIntervalSeconds} s, gives up ${WAIT.cliHours} h after it was asked; exit 0 answered, 3 expired or closed, 1 or 2 on errors); run it in the background`,
+        params: ["id", "questionId"],
+        fixed: { waiter: "cli" },
+        poll: true,
+      },
+    ],
+    mcp: [
+      {
+        tool: "get_question",
+        description: "Read a question you asked with set_status (waiting): whether it is open, answered or closed, and the human's answers. Returns at once.",
+        params: ["id", "questionId"],
+      },
+      {
+        tool: "wait_for_answer",
+        description:
+          `Wait up to ${WAIT.maxSeconds} seconds for the human's answer to a question you asked with set_status (waiting). ` +
+          "If it is still open, call it again; once it is answered, resume work with the answers. " +
+          `After ${WAIT.mcpMinutes} minutes from the question it says expired: stop waiting and end the session (the next session reads the answer in the journal). ` +
+          "If you can run the dura CLI in the background, prefer `dura wait <questionId>`: each call of this tool costs a model turn.",
+        params: ["id", "questionId"],
+        fixed: { wait: WAIT.maxSeconds, waiter: "mcp" },
+      },
+    ],
   },
   updateState: {
     method: "PATCH",

@@ -31,6 +31,7 @@ State の status は `active` / `waiting` / `completed` / `abandoned` の 4 つ�
 `waiting`（人間の判断待ち）か `completed` に変わると、Web Push と Webhook で通知します。
 `waiting` にするときは、status note に加えて複数の問い（`questions`。各問いは本文と、短いラベルと任意の説明文を持つ選択肢）を渡せます。各問いの答えは、選択肢のどれかか自由記述（「その他」）のどちらかで、すべての問いにまとめて答える形です。`waiting` に変わるたびにサーバーは「質問」を記録して ID を振り、レスポンスの `question` と `GET /api/states/:id` で返します（問いを渡さなければ status note が問いになります）。
 人間は Web UI の State の画面で、各問いの選択肢か「Other」（自由記述、画像も貼れる）を選んで返信します。返信は問いと答えをまとめた `decision` としてジャーナルに追記され、status は `active` に戻り、status note は消えます。
+エージェントは質問の ID で返信を待ちます。CLI の `dura wait <questionId>` は 10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了します（期限切れや closed なら終了コード 3。一時的な通信エラーは次の周期で再試行します。バックグラウンドで実行すれば、待っている間モデルは動きません）。MCP の `wait_for_answer` は 1 回の呼び出しでサーバー側で最大 50 秒待ち、未回答ならもう一度呼ぶよう返します。待つ期限はサーバーが質問の作成時刻から判断し、CLI は 12 時間、MCP は 60 分です（MCP は呼ぶたびにモデルが 1 ターン動くため短くしています）。期限を過ぎると `expired` を返してセッションを終えるよう指示し、status note に「エージェントは待つのをやめた」と追記します（書き込める token のときだけ）。status は `waiting` のまま残るので、人間があとで返信すれば `active` に戻り、次のセッションはジャーナルの `decision` を読んで再開します。`dura question <questionId>` と `get_question` は、質問と答えをすぐ返します。
 
 ## API
 
@@ -39,6 +40,7 @@ GET     /api/states                                   一覧（?status=）
 POST    /api/states                                   作成 {id?, title, status?, statusNote?, sections?}
 GET     /api/states/:id                               State・要約・全セクション・ジャーナル（?after=, ?limit=, ?maxChars=）
 PATCH   /api/states/:id                               {title?, status?, statusNote?, questions?}（questions は waiting のときだけ）
+GET     /api/states/:id/questions/:questionId         質問と答え（?wait=<秒> で最大 50 秒待つ、?waiter=cli|mcp で期限を判断。X-Question-Status に open / answered / closed / expired）
 GET     /api/states/:id/sections/:name                セクション（ETag に version が入ります）
 PUT     /api/states/:id/sections/:name                全文の書き込み（If-Match: version）
 POST    /api/states/:id/sections/:name/replace        old/new による部分置換（If-Match 必須）
@@ -120,6 +122,8 @@ dura summary get                            要約を stdout に、version と�
 dura summary put --covered 41 --version 3 < summary.md  要約の書き込み（新規作成のときは --version を省きます）
 dura status waiting --note "名前はどちらにしますか？"
 dura status waiting --note "2 点決めてください" --questions q.json  選択肢つきの問い（JSON ファイル、- で stdin）
+dura wait <questionId>                      返信を待つ（10 秒ごと、質問から 12 時間で期限切れ。終了コードは回答で 0、期限切れ・closed で 3、エラーで 1 か 2。バックグラウンドで実行）
+dura question <questionId>                  質問と答えをすぐ表示
 dura title "検索の書き直し（第 2 期）"          State のタイトルを変える
 dura image put shot.png --alt "設定画面"      画像をアップロードし、表示用の Markdown を stdout に出します
 dura image get <imageId> -o shot.png        画像を保存します（-o - で stdout）
@@ -183,6 +187,8 @@ claude mcp add --transport http dura https://dura.example.com/mcp --header "Auth
 | `append_journal` | `dura log` |
 | `upload_image` | `dura image put`（`data` に base64。CLI が使えるならそちらを使います） |
 | `get_image` | `dura image get`（MCP の image content で返します） |
+| `get_question` | `dura question`（すぐ返します） |
+| `wait_for_answer` | `dura wait`（サーバー側で最大 50 秒待ち、未回答ならもう一度呼びます。質問から 60 分で期限切れ） |
 | `set_status` | `dura status` |
 | `set_title` | `dura title` |
 

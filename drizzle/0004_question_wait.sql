@@ -1,0 +1,1 @@
+ALTER TABLE `questions` ADD `wait_expired_at` text;

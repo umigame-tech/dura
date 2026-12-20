@@ -1,4 +1,4 @@
-import { cliCommands, IMAGE_MAX_BYTES, QUESTION_LIMITS, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
+import { cliCommands, IMAGE_MAX_BYTES, QUESTION_LIMITS, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT, WAIT } from "./ops/spec";
 
 /** Usage guide for agents, served at GET /api/guide as Markdown. */
 export function guideMarkdown(origin: string): string {
@@ -204,6 +204,18 @@ the reply is appended to the journal as a \`decision\` and the status goes back 
      {"text": "Ship it this week?", "options": [{"label": "Yes"}, {"label": "No"}]}]
     JSON
 
+Wait for the reply with the question id. \`dura wait\` asks the server every ${WAIT.cliIntervalSeconds} seconds and exits
+when the question is answered (printing the answers, exit 0), closed (the status changed or a newer question replaced it)
+or expired (exit 3 for both; an unreachable server or a 5xx is tried again). Run it in the background, so waiting costs no model turns. The server judges the deadline:
+${WAIT.cliHours} hours after the question was asked, the wait expires and the status note tells the human that you stopped.
+Then end the session; the status stays \`waiting\`, and the next session finds a later reply in the journal as a \`decision\`.
+Over MCP, \`wait_for_answer\` holds each call up to ${WAIT.maxSeconds} seconds; call it again while the question is open
+(it expires ${WAIT.mcpMinutes} minutes after the question, since every call costs a model turn).
+\`dura question\` prints a question and its answers at once:
+
+    dura wait <questionId>
+    dura question <questionId>
+
 Change the title of the state:
 
     dura title "Rewrite search (phase 2)"
@@ -265,7 +277,8 @@ the line \`Error (<code>): <message>\`, then one \`<key>: <JSON value>\` line fo
 4. Orchestrator: read new reports, update \`tasks\` / \`design\` with targeted replacements, repeat.
    When about ${RESUME.summaryAfter} entries have accumulated after the summary, update it with \`dura summary put --covered <seq>\`.
 5. When the done-criteria in \`goal\` are met, set status \`completed\` with a summary.
-   If you are blocked on a human decision, set \`waiting\` with the question and stop.
+   If you are blocked on a human decision, set \`waiting\` with the question, then wait for the answer
+   (\`dura wait <questionId>\` in the background) or stop.
 
 ## API reference
 
@@ -351,6 +364,14 @@ With \`status: waiting\`, \`questions\` offers choices: \`[{"text": "...", "opti
 (at most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options; each takes a choice or the human's own words).
 Every change into \`waiting\` opens a question; the response has it as \`question\` (its \`id\` and \`items\`),
 and \`GET /api/states/:id\` shows the open one.
+
+Read a question and, once answered, the answers. \`wait\` holds the request up to ${WAIT.maxSeconds} seconds while it is
+open; \`waiter\` (\`cli\` or \`mcp\`) makes it expire ${WAIT.cliHours} hours or ${WAIT.mcpMinutes} minutes after it was asked.
+The \`X-Question-Status\` header (and \`question.status\` in JSON) is \`open\`, \`answered\`, \`closed\` or \`expired\`;
+on \`expired\`, stop waiting and end the session:
+
+    curl -sS -i -H "Authorization: Bearer $DURA_TOKEN" -H "Accept: text/markdown" \\
+      "$DURA_URL/api/states/$DURA_STATE/questions/<questionId>?wait=${WAIT.maxSeconds}&waiter=cli"
 
 Upload an image as the raw request body (the format is told from its bytes; \`alt\` is only used in the
 returned \`image.markdown\`), and download one by its id:

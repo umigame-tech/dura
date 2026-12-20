@@ -214,7 +214,7 @@ ui.get("/s/:id", async (c) => {
   const id = c.req.param("id");
   const state = await getState(db, id);
   const [sections, total, summary] = await Promise.all([listSections(db, id), countJournal(db, id), findSummary(db, id)]);
-  // A cursor that is not a positive integer, or whose page is empty, shows the newest page.
+  // A cursor that is not a positive integer shows the newest page, as journalPage does for one whose page is empty.
   const seqParam = (name: string) => {
     const n = Number(c.req.query(name) ?? "");
     return Number.isSafeInteger(n) && n > 0 ? n : undefined;
@@ -222,8 +222,7 @@ ui.get("/s/:id", async (c) => {
   const [jbefore, jafter] = [seqParam("jbefore"), seqParam("jafter")];
   const requested: JournalCursor =
     jbefore !== undefined ? { before: jbefore } : jafter !== undefined ? { after: jafter } : undefined;
-  let journal = await journalPage(db, id, { limit: JOURNAL_PAGE, cursor: requested });
-  if (journal.entries.length === 0 && journal.cursor) journal = await journalPage(db, id, { limit: JOURNAL_PAGE, cursor: undefined });
+  const journal = await journalPage(db, id, { limit: JOURNAL_PAGE, cursor: requested });
   const { entries, cursor: jcursor } = journal;
   const preferred = ["goal", "plan", "design", "tasks"];
   sections.sort((a, b) => {

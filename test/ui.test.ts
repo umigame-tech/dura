@@ -169,7 +169,11 @@ describe("web UI", () => {
     for (const q of ["jbefore=abc", "jbefore=0", "jbefore=1", "jafter=-1", "jafter=99", "jpage=2"]) {
       expect(entries(await (await get(`/s/x?${q}`)).text()), q).toEqual(range(24, 15));
     }
-    expect(entries(await (await get("/s/x?jbefore=99")).text())).toEqual(range(24, 15));
+    // A cursor above the newest entry shows the newest page, and its links do not keep the cursor.
+    const above = await (await get("/s/x?section=goal&jbefore=99")).text();
+    expect(entries(above)).toEqual(range(24, 15));
+    expect(above).not.toContain("jbefore=99");
+    expect(above).not.toContain("← Newer");
 
     const added = await post("/s/x/journal", { kind: "note", body: "entry-25-end" });
     expect(added.headers.get("Location")).toBe("/s/x#j25");

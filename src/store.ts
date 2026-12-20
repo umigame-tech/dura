@@ -575,7 +575,9 @@ export type JournalCursor = { before: number } | { after: number } | undefined;
  * A page of entries, newest first, for the web UI. The REST API keeps the oldest-first `listJournal`.
  * The page is fixed by a seq cursor, not an offset, so entries appended while someone is paging do not
  * shift it. `before` gives the newest `limit` entries below it; `after` gives the oldest `limit` entries
- * above it, or the newest page when no more than `limit` remain above it (`cursor` is then undefined).
+ * above it, or the newest page when no more than `limit` remain above it, which can repeat entries of
+ * the page the reader came from (nothing is skipped). The returned `cursor` is undefined when the page
+ * is the newest one, so links from it do not keep a cursor that later entries would leave behind.
  * `newer` and `older` say whether entries remain on either side of the page.
  */
 export async function journalPage(
@@ -600,21 +602,16 @@ export async function journalPage(
     }
     cursor = undefined;
   }
-  const before = cursor?.before;
-  const rows = await db
-    .select()
-    .from(journalEntries)
-    .where(before === undefined ? ofState : and(ofState, lt(journalEntries.seq, before)))
-    .orderBy(desc(journalEntries.seq))
-    .limit(opts.limit + 1);
-  const entries = rows.slice(0, opts.limit);
-  const top = entries[0]?.seq;
-  return {
-    entries,
-    cursor,
-    newer: before !== undefined && (await exists(gt(journalEntries.seq, top ?? before - 1))),
-    older: rows.length > opts.limit,
-  };
+  // Both the newest page and a `before` page are the newest entries below a seq.
+  const { entries, olderBefore } = await listJournalBefore(db, stateId, {
+    before: cursor?.before ?? Number.MAX_SAFE_INTEGER,
+    limit: opts.limit,
+  });
+  // A cursor whose page is empty (below the first entry) shows the newest page.
+  if (entries.length === 0 && cursor) return journalPage(db, stateId, { limit: opts.limit, cursor: undefined });
+  entries.reverse();
+  const newer = cursor !== undefined && (await exists(gt(journalEntries.seq, entries[0]!.seq)));
+  return { entries, cursor: newer ? cursor : undefined, newer, older: olderBefore !== null };
 }
 
 export async function countJournal(db: DB, stateId: string): Promise<number> {

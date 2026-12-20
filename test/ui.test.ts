@@ -715,11 +715,20 @@ describe("web UI", () => {
     waitEl.hidden = false; // the submit handler shows it while the upload runs
     await pending;
     expect(waitEl.hidden).toBe(true);
-    // The placeholder edited away meanwhile: the image still goes in, at the caret.
+    // ...but not while another upload into the same form still runs.
+    const g1 = area("", 0);
+    g1.form.dataset.uploading = "1"; // another addImages, still uploading
+    const waitEl2 = { hidden: false, textContent: "Wait for the images to finish uploading." };
+    const early = addImages(g1, [file("early.png")], waitEl2);
+    waitEl2.hidden = false; // the submit handler shows it while the uploads run
+    await early;
+    expect(waitEl2.hidden).toBe(false);
+    // The placeholder edited away meanwhile: the image still goes in, after the selection rather than over it.
     const h = area("", 0);
     const lost = addImages(h, [file("kept.png")], errEl);
     h.value = "rewritten";
-    h.selectionStart = h.selectionEnd = 9;
+    h.selectionStart = 2;
+    h.selectionEnd = 9;
     await lost;
     expect(h.value).toBe("rewritten![kept](/img)");
   });

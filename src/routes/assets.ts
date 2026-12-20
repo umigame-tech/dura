@@ -317,7 +317,8 @@ async function addImages(area, files, errEl) {
     try {
       const markdown = await uploadImage(area.dataset.images, file);
       // If the placeholder was edited away meanwhile, the image still goes in, at the caret, rather than being lost.
-      if (!replacePlaceholder(area, marks[i], markdown)) area.setRangeText(markdown, area.selectionStart, area.selectionEnd, "end");
+      // It goes after any selection, which it must not replace.
+      if (!replacePlaceholder(area, marks[i], markdown)) area.setRangeText(markdown, area.selectionEnd, area.selectionEnd, "end");
     } catch (err) {
       removePlaceholder(area, marks[i]);
       failures.push(err.message || String(err));
@@ -326,7 +327,7 @@ async function addImages(area, files, errEl) {
     }
   }));
   if (failures.length) showError(errEl, new Error(failures.join("\\n")));
-  else if (errEl.textContent === WAIT_FOR_UPLOADS) errEl.hidden = true;
+  else if (errEl.textContent === WAIT_FOR_UPLOADS && !(form && Number(form.dataset.uploading) > 0)) errEl.hidden = true;
 }
 
 const hasFiles = (ev) => ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
@@ -361,6 +362,8 @@ for (const area of document.querySelectorAll("textarea[data-images]")) {
   });
   area.addEventListener("paste", (ev) => {
     // Text copied from a document, a spreadsheet or a web page often comes with a picture of itself: paste the text.
+    // A file copied in a file manager may come with its name as text too, and then pastes as the name; such files can
+    // still be added with the button or by dropping them.
     if (!ev.clipboardData || ev.clipboardData.types.includes("text/plain")) return;
     const files = imageFiles(ev.clipboardData.files);
     if (!files.length) return;

@@ -38,10 +38,10 @@ PATCH   /api/states/:id                               {title?, status?, statusNo
 GET     /api/states/:id/sections/:name                セクション（ETag に version が入ります）
 PUT     /api/states/:id/sections/:name                全文の書き込み（If-Match: version）
 POST    /api/states/:id/sections/:name/replace        old/new による部分置換（If-Match 必須）
-GET     /api/states/:id/sections/:name/revisions      全 revision
+GET     /api/states/:id/sections/:name/revisions      revision（新しい順、?before=&limit=）
 GET     /api/states/:id/summary                       再開用の要約（ETag に version、X-Covered-Through-Seq に反映済みの seq）
 PUT     /api/states/:id/summary                       要約の書き込み {content, coveredThroughSeq}（If-Match: version）
-GET     /api/states/:id/summary/revisions             要約の全 revision
+GET     /api/states/:id/summary/revisions             要約の revision（新しい順、?before=&limit=）
 GET     /api/states/:id/journal                       ジャーナル（?after=<seq> か ?before=<seq>、?limit=, ?maxChars=）
 GET     /api/states/:id/journal/:seq                  ジャーナル 1 件の全文
 GET     /api/states/:id/journal/search                ジャーナルの検索（?q=, ?kind=, ?before=, ?limit=, ?maxChars=）
@@ -116,8 +116,8 @@ dura summary put --covered 41 --version 3 < summary.md  要約の書き込み（
 dura status waiting --note "名前はどちらにしますか？"
 dura title "検索の書き直し（第 2 期）"          State のタイトルを変える
 dura create --id search --title "検索の書き直し" --section goal=goal.md  State を作る（--section は繰り返せます）
-dura section revisions tasks                セクションの全版（新しい順）
-dura summary revisions                      要約の全版（新しい順、各版の反映済みの seq 付き）
+dura section revisions tasks                セクションの版（新しい順、既定 20 件。古い版は --before）
+dura summary revisions                      要約の版（新しい順、各版の反映済みの seq 付き。古い版は --before）
 dura guide                                  /api/guide を表示
 ```
 

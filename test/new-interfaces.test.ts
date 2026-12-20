@@ -105,6 +105,10 @@ describe("the CLI", () => {
     const summary = await exec(ctx, ["summary", "revisions", "--json"]);
     expect(JSON.parse(summary.stdout).revisions.map((r: { coveredThroughSeq: number }) => r.coveredThroughSeq)).toEqual([1, 0]);
     expect((await exec(ctx, ["section", "revisions", "nope"])).stderr).toContain("not_found");
+    const paged = await exec(ctx, ["section", "revisions", "tasks", "--limit", "1"]);
+    expect(paged.stdout).toContain("# Section tasks: 1 version, newest first");
+    expect(paged.stdout).toContain("Continue with before=2.");
+    expect((await exec(ctx, ["section", "revisions", "tasks", "--before", "2"])).stdout).toContain("## Version 1");
   });
 });
 
@@ -139,6 +143,9 @@ describe("MCP", () => {
 
     expect((await tool("list_section_revisions", { state: "s", name: "tasks" })).text).toContain("## Version 1");
     expect((await tool("list_summary_revisions", { state: "s" })).text).toContain("covers journal through #1");
+    const older = (await tool("list_summary_revisions", { state: "s", before: 2, limit: 1 })).text;
+    expect(older).toContain("## Version 1, covers journal through #0");
+    expect(older).not.toContain("## Version 2");
     const missing = await tool("list_summary_revisions", { state: "nope" });
     expect(missing.isError).toBe(true);
     expect(missing.text).toContain("list_states");

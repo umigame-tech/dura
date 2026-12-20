@@ -11,7 +11,7 @@ import {
 } from "./db/schema";
 import { ApiError, badRequest, isNotNullViolation, isUniqueViolation, notFound } from "./lib/errors";
 import { ID_PATTERN, nowIso, SECTION_NAME_PATTERN, slugify } from "./lib/util";
-import { JOURNAL_LIMIT, SEARCH_LIMIT } from "./ops/spec";
+import { JOURNAL_LIMIT, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
 
 export type State = typeof states.$inferSelect;
 export type Section = typeof sections.$inferSelect;
@@ -355,13 +355,40 @@ export async function replaceInSection(
   return putSection(db, stateId, name, content, expectedVersion, actor);
 }
 
-export async function listRevisions(db: DB, stateId: string, name: string): Promise<SectionRevision[]> {
+/** Options of a page of versions, newest first: only versions below `before`, at most `limit` of them. */
+export interface RevisionPage {
+  before?: number;
+  limit?: number;
+}
+
+/**
+ * Cuts the rows of a version query (newest first, fetched with one row more than the limit) to a page.
+ * `nextBefore` is the `before` of the next page (the oldest version returned), or null when no older version remains.
+ */
+function revisionPage<T extends { version: number }>(rows: T[], limit: number): { revisions: T[]; nextBefore: number | null } {
+  const revisions = rows.slice(0, limit);
+  return { revisions, nextBefore: rows.length > limit ? revisions.at(-1)!.version : null };
+}
+
+const revisionLimit = (opts: RevisionPage) => Math.min(Math.max(opts.limit ?? REVISION_LIMIT.default, 1), REVISION_LIMIT.max);
+
+export async function listRevisions(
+  db: DB,
+  stateId: string,
+  name: string,
+  opts: RevisionPage = {},
+): Promise<{ revisions: SectionRevision[]; nextBefore: number | null }> {
   await getSection(db, stateId, name);
-  return db
+  const limit = revisionLimit(opts);
+  const conditions = [eq(sectionRevisions.stateId, stateId), eq(sectionRevisions.name, name)];
+  if (opts.before !== undefined) conditions.push(lt(sectionRevisions.version, opts.before));
+  const rows = await db
     .select()
     .from(sectionRevisions)
-    .where(and(eq(sectionRevisions.stateId, stateId), eq(sectionRevisions.name, name)))
-    .orderBy(desc(sectionRevisions.version));
+    .where(and(...conditions))
+    .orderBy(desc(sectionRevisions.version))
+    .limit(limit + 1);
+  return revisionPage(rows, limit);
 }
 
 // ---------------------------------------------------------------------------
@@ -630,13 +657,22 @@ function summaryConflict(stateId: string, sent: number, current: JournalSummary 
   );
 }
 
-export async function listSummaryRevisions(db: DB, stateId: string): Promise<JournalSummaryRevision[]> {
+export async function listSummaryRevisions(
+  db: DB,
+  stateId: string,
+  opts: RevisionPage = {},
+): Promise<{ revisions: JournalSummaryRevision[]; nextBefore: number | null }> {
   await getSummary(db, stateId);
-  return db
+  const limit = revisionLimit(opts);
+  const conditions = [eq(journalSummaryRevisions.stateId, stateId)];
+  if (opts.before !== undefined) conditions.push(lt(journalSummaryRevisions.version, opts.before));
+  const rows = await db
     .select()
     .from(journalSummaryRevisions)
-    .where(eq(journalSummaryRevisions.stateId, stateId))
-    .orderBy(desc(journalSummaryRevisions.version));
+    .where(and(...conditions))
+    .orderBy(desc(journalSummaryRevisions.version))
+    .limit(limit + 1);
+  return revisionPage(rows, limit);
 }
 
 /**

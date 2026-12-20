@@ -1,4 +1,4 @@
-import { cliCommands, JOURNAL_LIMIT, mcpTools, operations, RESUME, SEARCH_LIMIT } from "./ops/spec";
+import { cliCommands, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
 
 /** Usage guide for agents, served at GET /api/guide as Markdown. */
 export function guideMarkdown(origin: string): string {
@@ -197,9 +197,12 @@ If the state does not exist, confirm its title and goal with the human, then cre
 
     dura create --id search-rewrite --title "Rewrite search" --section goal=goal.md
 
-Every earlier version of a section or of the summary stays readable, newest first:
+Every earlier version of a section or of the summary stays readable, newest first, in pages
+(${REVISION_LIMIT.default} versions by default, \`--limit\` up to ${REVISION_LIMIT.max}). When older versions
+remain, the output says so; pass the version it gives as \`--before\` (JSON has \`nextBefore\`, or null):
 
     dura section revisions plan
+    dura section revisions plan --before 12
     dura summary revisions
 
 ## When a write is rejected

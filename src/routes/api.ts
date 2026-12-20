@@ -131,6 +131,7 @@ function searchMarkdown(
 function revisionsMarkdown(
   what: string,
   revisions: { version: number; content: string; updatedBy: string; createdAt: string; coveredThroughSeq?: number }[],
+  nextBefore: number | null,
   maxChars?: number,
 ) {
   const parts = revisions.map((r) => {
@@ -144,7 +145,11 @@ function revisionsMarkdown(
     const note = cut ? `\n_[Truncated: showing ${maxChars} of ${chars.length} characters. Read the whole version without maxChars.]_\n` : "";
     return `${head}${fence}markdown\n${body}${body.endsWith("\n") ? "" : "\n"}${fence}\n${note}`;
   });
-  return `# ${what}: ${revisions.length} version${revisions.length === 1 ? "" : "s"}, newest first\n\n${parts.join("\n")}`;
+  const more =
+    nextBefore !== null
+      ? `\n---\n\nOlder versions before ${nextBefore} are not shown. Continue with before=${nextBefore}.\n`
+      : "";
+  return `# ${what}: ${revisions.length} version${revisions.length === 1 ? "" : "s"}, newest first\n\n${parts.join("\n")}${more}`;
 }
 
 const str = (input: Input, key: string) => input[key] as string;
@@ -238,8 +243,9 @@ const handlers: Handlers = {
 
   listSectionRevisions: async (c, input) => {
     const name = str(input, "name");
-    const revisions = await listRevisions(c.get("deps").db, str(input, "id"), name);
-    if (wantsMarkdown(c)) return markdown(c, revisionsMarkdown(`Section ${name}`, revisions, optInt(input, "maxChars")));
+    const page = { before: optInt(input, "before"), limit: optInt(input, "limit") };
+    const { revisions, nextBefore } = await listRevisions(c.get("deps").db, str(input, "id"), name, page);
+    if (wantsMarkdown(c)) return markdown(c, revisionsMarkdown(`Section ${name}`, revisions, nextBefore, optInt(input, "maxChars")));
     return c.json({
       revisions: revisions.map((r) => ({
         version: r.version,
@@ -247,6 +253,7 @@ const handlers: Handlers = {
         updatedBy: r.updatedBy,
         createdAt: r.createdAt,
       })),
+      nextBefore,
     });
   },
 
@@ -261,8 +268,9 @@ const handlers: Handlers = {
   },
 
   listSummaryRevisions: async (c, input) => {
-    const revisions = await listSummaryRevisions(c.get("deps").db, str(input, "id"));
-    if (wantsMarkdown(c)) return markdown(c, revisionsMarkdown("Journal summary", revisions, optInt(input, "maxChars")));
+    const page = { before: optInt(input, "before"), limit: optInt(input, "limit") };
+    const { revisions, nextBefore } = await listSummaryRevisions(c.get("deps").db, str(input, "id"), page);
+    if (wantsMarkdown(c)) return markdown(c, revisionsMarkdown("Journal summary", revisions, nextBefore, optInt(input, "maxChars")));
     return c.json({
       revisions: revisions.map((r) => ({
         version: r.version,
@@ -271,6 +279,7 @@ const handlers: Handlers = {
         updatedBy: r.updatedBy,
         createdAt: r.createdAt,
       })),
+      nextBefore,
     });
   },
 

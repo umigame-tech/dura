@@ -95,9 +95,14 @@ describe("questions", () => {
     const journal = await listJournal(c.db, "s", {});
     expect(journal.at(-2)?.body).toMatch(/^Question replaced \(status: \*\*waiting\*\*\)\.\n\nQ\?\n\nQuestions \(q_/);
 
-    // The replaced question can no longer be answered.
+    // Replacing the question and the note together is still told as a replaced question.
+    const both = await updateState(c.db, "s", { status: "waiting", statusNote: "New note", questions: QUESTIONS.slice(0, 1) }, "agent");
+    expect((await listJournal(c.db, "s", {})).at(-1)?.body).toMatch(/^Question replaced \(status: \*\*waiting\*\*\)\.\n\nNew note\n\nQuestions/);
+
+    // The replaced questions can no longer be answered.
+    await expect(answerQuestion(c.db, "s", replaced.question.id, [{ choice: 0 }, { choice: 1 }], "owner")).rejects.toMatchObject({ code: "question_closed" });
     await expect(answerQuestion(c.db, "s", again.question.id, [{ other: "x" }], "owner")).rejects.toMatchObject({ code: "question_closed" });
-    await answerQuestion(c.db, "s", replaced.question.id, [{ choice: 0 }, { choice: 1 }], "owner");
+    await answerQuestion(c.db, "s", both.question!.id, [{ choice: 0 }], "owner");
   });
 
   it("gives a question to states waiting before questions existed", async () => {

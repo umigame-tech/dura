@@ -194,8 +194,8 @@ in \`--note\`; use \`completed\` with a short summary when all goal criteria are
     dura status completed --note "All goal criteria are met."
 
 To offer choices, pass the questions as a JSON file (\`-\` reads stdin). Each question has its text and
-options (a short label and an optional description); the human can always answer in their own words
-instead, and answers every question at once. Setting \`waiting\` opens a question and prints its id
+options (a short label and an optional description); each question takes one answer, a choice or the
+human's own words, and all of them are answered at once. Setting \`waiting\` opens a question and prints its id
 (without \`--questions\`, the status note is the question):
 
     dura status waiting --note "Two things to decide." --questions - <<'JSON'
@@ -347,7 +347,7 @@ use \`completed\` with a short summary when the goal's done-criteria are met:
       "$DURA_URL/api/states/$DURA_STATE"
 
 With \`status: waiting\`, \`questions\` offers choices: \`[{"text": "...", "options": [{"label": "...", "description": "..."}]}]\`
-(at most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options; the human can always answer in their own words).
+(at most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options; each takes a choice or the human's own words).
 Every change into \`waiting\` opens a question; the response has it as \`question\` (its \`id\` and \`items\`),
 and \`GET /api/states/:id\` shows the open one.
 

@@ -187,7 +187,7 @@ curl -sS -H "$AUTH" -H "Accept: text/markdown" "$DURA_URL/api/states/$S/journal/
 
 ### status を変える
 
-- 人間の判断が必要で止まるとき: `waiting` にし、`statusNote` に質問を具体的に書く。選択肢を示せるときは `questions` で問いと選択肢を渡す（人間は自由記述でも答えられる）。レスポンスに質問の ID が返る。
+- 人間の判断が必要で止まるとき: `waiting` にし、`statusNote` に質問を具体的に書く。選択肢を示せるときは `questions` で問いと選択肢を渡す（各問いの答えは選択肢か自由記述）。レスポンスに質問の ID が返る。
 - `goal` の完了条件をすべて満たしたとき: `completed` にし、`statusNote` に要約を書く。
 - 作業を再開するとき: `active` に戻す。
 

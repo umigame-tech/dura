@@ -685,7 +685,7 @@ export const OPERATIONS = {
         description:
           `Only with status waiting: the questions for the human, each with its text and choices (options: label and optional description), e.g. ` +
           `[{"text": "Which name?", "options": [{"label": "dura"}, {"label": "agent-state", "description": "longer"}]}]. ` +
-          `The human answers every question by a choice or in their own words. At most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options`,
+          `Each question takes one answer: a choice, or the human's own words (Other). At most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options`,
         cli: { jsonFile: true, label: "<file>", help: "with waiting: a JSON file (- for stdin) of the questions for the human, e.g. [{\"text\": \"Which name?\", \"options\": [{\"label\": \"dura\"}]}]" },
       },
     ],

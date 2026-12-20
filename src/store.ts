@@ -198,9 +198,9 @@ export async function updateState(
     const head =
       status !== previous.status
         ? `Status changed from **${previous.status}** to **${status}**.`
-        : note !== previous.statusNote
-          ? `Status note updated (status: **${status}**).`
-          : `Question replaced (status: **${status}**).`;
+        : question
+          ? `Question replaced (status: **${status}**).`
+          : `Status note updated (status: **${status}**).`;
     const parts = [head];
     if (note) parts.push(note);
     // The questions are kept in the journal too; a question without items is the status note above.

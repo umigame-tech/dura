@@ -2,7 +2,8 @@ import { sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { atomic, type DB, type Write } from "../src/db";
 import { journalEntries, sectionRevisions, sections, states } from "../src/db/schema";
-import { isUniqueViolation } from "../src/lib/errors";
+import { isNotNullViolation, isUniqueViolation } from "../src/lib/errors";
+import { createState, updateState } from "../src/store";
 import { setup } from "./helpers";
 
 // A failure in the middle of a write must leave nothing behind. A SQLite trigger makes one statement fail.
@@ -78,6 +79,57 @@ describe("atomic writes (Node / better-sqlite3)", () => {
     expect(await db.select().from(journalEntries)).toEqual([]);
   });
 
+  it("does not keep a status change when its journal entry fails", async () => {
+    const { db, call, tokenFor } = await setup();
+    const t = await tokenFor("orchestrator");
+    await call(t, "POST", "/api/states", { id: "s", title: "S" });
+    await failWhen(db, `CREATE TRIGGER fail_entry BEFORE INSERT ON journal_entries BEGIN SELECT RAISE(ABORT, 'entry'); END`);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await call(t, "PATCH", "/api/states/s", { status: "waiting", statusNote: "Pick A or B" });
+    expect(res.status).toBe(500);
+    const [s] = await db.select().from(states);
+    expect([s?.status, s?.statusNote]).toEqual(["active", null]);
+
+    await db.run(sql`DROP TRIGGER fail_entry`);
+    expect((await call(t, "PATCH", "/api/states/s", { status: "waiting" })).status).toBe(200);
+    expect((await db.select().from(journalEntries)).map((e) => e.body)).toEqual([
+      "Status changed from **active** to **waiting**.",
+    ]);
+  });
+
+  // Through the store: requests through the app do not interleave between reading and writing the state.
+  it("records only one of two concurrent identical status changes", async () => {
+    const { db } = await setup();
+    await createState(db, { id: "s", title: "S" }, "me");
+
+    const change = () => updateState(db, "s", { status: "waiting", statusNote: "Pick A or B" }, "me");
+    const results = await Promise.all([change(), change()]);
+    // Only one of them replaced active, so only one notifies (notifyStatusChange compares previous and state).
+    expect(results.map((r) => r.previous.status).sort()).toEqual(["active", "waiting"]);
+    expect(results.map((r) => r.state.status)).toEqual(["waiting", "waiting"]);
+    expect((await db.select().from(journalEntries)).map((e) => e.body)).toEqual([
+      "Status changed from **active** to **waiting**.\n\nPick A or B",
+    ]);
+  });
+
+  it("applies a concurrent status change on top of the other, recording both", async () => {
+    const { db } = await setup();
+    await createState(db, { id: "s", title: "S" }, "me");
+
+    const [a, b] = await Promise.all([
+      updateState(db, "s", { status: "waiting" }, "me"),
+      updateState(db, "s", { status: "completed", statusNote: "Done" }, "me"),
+    ]);
+    const [first, second] = [a, b].sort((x, y) => (x.previous.status === "active" ? -1 : y.previous.status === "active" ? 1 : 0));
+    expect(first?.previous.status).toBe("active");
+    expect(second?.previous.status).toBe(first?.state.status);
+    expect((await db.select().from(journalEntries)).map((e) => e.body)).toEqual([
+      `Status changed from **active** to **${first?.state.status}**.${first?.state.statusNote ? "\n\nDone" : ""}`,
+      `Status changed from **${first?.state.status}** to **${second?.state.status}**.${second?.state.statusNote ? "\n\nDone" : ""}`,
+    ]);
+  });
+
   it("still reports a concurrent section write as a version conflict", async () => {
     const { call, tokenFor } = await setup();
     const t = await tokenFor("orchestrator");
@@ -128,5 +180,15 @@ describe("isUniqueViolation", () => {
     expect(isUniqueViolation(d1("FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)"))).toBe(false);
     expect(isUniqueViolation(d1("NOT NULL constraint failed: c.pid: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_NOTNULL)"))).toBe(false);
     expect(isUniqueViolation(d1("boom: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_TRIGGER)"))).toBe(false);
+  });
+
+  it("isNotNullViolation matches the named column only", () => {
+    const d1 = (m: string) => new Error("Failed query", { cause: new Error(`D1_ERROR: ${m}`) });
+    const seq = "journal_entries.seq";
+    expect(isNotNullViolation(d1("NOT NULL constraint failed: journal_entries.seq: SQLITE_CONSTRAINT"), seq)).toBe(true);
+    expect(isNotNullViolation(new Error("NOT NULL constraint failed: journal_entries.seq"), seq)).toBe(true);
+    expect(isNotNullViolation(new Error("NOT NULL constraint failed: journal_entries.seq_x"), seq)).toBe(false);
+    expect(isNotNullViolation(new Error("NOT NULL constraint failed: journal_entries.body"), seq)).toBe(false);
+    expect(isNotNullViolation(new Error("NOT NULL constraint failed: journal_entriesXseq"), seq)).toBe(false);
   });
 });

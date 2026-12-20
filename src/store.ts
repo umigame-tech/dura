@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, inArray, lt, max, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lt, max, sql } from "drizzle-orm";
 import { atomic, type DB, type Write } from "./db";
 import {
   journalEntries,
@@ -9,7 +9,7 @@ import {
   states,
   type StateStatus,
 } from "./db/schema";
-import { ApiError, badRequest, isUniqueViolation, notFound } from "./lib/errors";
+import { ApiError, badRequest, isNotNullViolation, isUniqueViolation, notFound } from "./lib/errors";
 import { ID_PATTERN, nowIso, SECTION_NAME_PATTERN, slugify } from "./lib/util";
 import { JOURNAL_LIMIT, SEARCH_LIMIT } from "./ops/spec";
 
@@ -117,30 +117,57 @@ export async function updateState(
   patch: { title?: string; status?: StateStatus; statusNote?: string | null },
   actor: string,
 ): Promise<{ state: State; previous: State }> {
-  const previous = await getState(db, id);
-  const values: Partial<State> = { updatedAt: nowIso() };
-  if (patch.title !== undefined) {
-    if (!patch.title.trim()) throw badRequest("title must not be empty.");
-    values.title = patch.title.trim();
-  }
-  if (patch.status !== undefined) {
-    assertStatus(patch.status);
-    values.status = patch.status;
-  }
-  if (patch.statusNote !== undefined) values.statusNote = patch.statusNote || null;
-  // Not atomic with the status journal entry below: if appending fails, the status change stays without its entry.
-  // Doing both in one atomic() needs the journal seq assigned up front; left for the updateState race task (#5-8).
-  await db.update(states).set(values).where(eq(states.id, id));
-  const state = await getState(db, id);
+  if (patch.title !== undefined && !patch.title.trim()) throw badRequest("title must not be empty.");
+  if (patch.status !== undefined) assertStatus(patch.status);
+  const title = patch.title?.trim();
+  const statusNote = patch.statusNote === undefined ? undefined : patch.statusNote || null;
 
-  if (state.status !== previous.status || (patch.statusNote !== undefined && state.statusNote !== previous.statusNote)) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const previous = await getState(db, id);
+    const status = patch.status ?? previous.status;
+    const note = statusNote === undefined ? previous.statusNote : statusNote;
+    const ts = nowIso();
+    const values: Partial<State> = { updatedAt: ts };
+    if (title !== undefined) values.title = title;
+
+    if (status === previous.status && note === previous.statusNote) {
+      // The status and its note stay as they are, so they are not written: a concurrent change to them is kept.
+      await db.update(states).set(values).where(eq(states.id, id));
+      return { state: await getState(db, id), previous };
+    }
+
+    // The change and its status entry are written together, and only if the status and note are still what was read.
+    // Otherwise the entry's seq is NULL, which fails the whole write; the state is then read again and the patch
+    // applied on top of it. So of two concurrent changes, each is recorded (and notified) from the status it replaced.
+    values.status = status;
+    values.statusNote = note;
     const head =
-      state.status !== previous.status
-        ? `Status changed from **${previous.status}** to **${state.status}**.`
-        : `Status note updated (status: **${state.status}**).`;
-    await appendJournal(db, id, actor, "status", state.statusNote ? `${head}\n\n${state.statusNote}` : head);
+      status !== previous.status
+        ? `Status changed from **${previous.status}** to **${status}**.`
+        : `Status note updated (status: **${status}**).`;
+    const body = note ? `${head}\n\n${note}` : head;
+    const seq = (await lastJournalSeq(db, id)) + 1;
+    const unchanged = and(
+      eq(states.id, id),
+      eq(states.status, previous.status),
+      previous.statusNote === null ? isNull(states.statusNote) : eq(states.statusNote, previous.statusNote),
+    );
+    try {
+      await atomic(db, [
+        db
+          .insert(journalEntries)
+          .select(
+            sql`select ${id}, case when exists (select 1 from ${states} where ${unchanged}) then ${seq} end, ${actor}, 'status', ${body}, ${ts}`,
+          ),
+        db.update(states).set(values).where(eq(states.id, id)),
+      ]);
+      return { state: await getState(db, id), previous };
+    } catch (err) {
+      // Another writer took this seq, or changed the status or note after it was read.
+      if (!isUniqueViolation(err) && !isNotNullViolation(err, "journal_entries.seq")) throw err;
+    }
   }
-  return { state, previous };
+  throw new ApiError(503, "busy", "Could not update the state because of heavy concurrent writes. Please retry.");
 }
 
 /** A query that bumps the state's updatedAt; run it with atomic() alongside the write it records. */

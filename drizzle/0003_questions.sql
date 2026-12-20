@@ -12,4 +12,7 @@ CREATE TABLE `questions` (
 	FOREIGN KEY (`state_id`) REFERENCES `states`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
-ALTER TABLE `states` ADD `question_id` text;
+ALTER TABLE `states` ADD `question_id` text;--> statement-breakpoint
+UPDATE `states` SET `question_id` = 'q_' || lower(hex(randomblob(9))) WHERE `status` = 'waiting';
+--> statement-breakpoint
+INSERT INTO `questions` (`state_id`, `id`, `items`, `created_by`) SELECT `id`, `question_id`, '[]', 'migration' FROM `states` WHERE `status` = 'waiting';

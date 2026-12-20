@@ -187,7 +187,7 @@ curl -sS -H "$AUTH" -H "Accept: text/markdown" "$DURA_URL/api/states/$S/journal/
 
 ### status を変える
 
-- 人間の判断が必要で止まるとき: `waiting` にし、`statusNote` に質問を具体的に書く。選択肢を示せるときは `questions` で問いと選択肢を渡す（人間は自由記述でも答えられる）。レスポンスに質問の ID が返る。選択肢を示せるときは `questions` で問いと選択肢を渡す（人間は自由記述でも答えられる）。レスポンスに質問の ID が返る。
+- 人間の判断が必要で止まるとき: `waiting` にし、`statusNote` に質問を具体的に書く。選択肢を示せるときは `questions` で問いと選択肢を渡す（人間は自由記述でも答えられる）。レスポンスに質問の ID が返る。
 - `goal` の完了条件をすべて満たしたとき: `completed` にし、`statusNote` に要約を書く。
 - 作業を再開するとき: `active` に戻す。
 
@@ -195,15 +195,6 @@ curl -sS -H "$AUTH" -H "Accept: text/markdown" "$DURA_URL/api/states/$S/journal/
 curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"status": "waiting", "statusNote": "CLI の名前は dura と agent-state のどちらにしますか？"}' \
   "$DURA_URL/api/states/$S"
-```
-
-選択肢つきの問いを渡す例（`questions` は `waiting` のときだけ。各問いは `text` と、`label` と任意の `description` を持つ `options`）:
-
-```bash
-jq -n '{status: "waiting", statusNote: "2 点決めてください。",
-  questions: [{text: "CLI の名前は？", options: [{label: "dura"}, {label: "agent-state", description: "長いが意味が伝わる"}]},
-              {text: "今週出しますか？", options: [{label: "はい"}, {label: "いいえ"}]}]}' |
-  curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" --data-binary @- "$DURA_URL/api/states/$S"
 ```
 
 選択肢つきの問いを渡す例（`questions` は `waiting` のときだけ。各問いは `text` と、`label` と任意の `description` を持つ `options`）:

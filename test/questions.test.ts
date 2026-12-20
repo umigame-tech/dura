@@ -1,7 +1,11 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { run, type Io } from "../cli/src/cli";
+import { states, webhooks } from "../src/db/schema";
 import { answerQuestion, getQuestion } from "../src/questions";
-import { getState, listJournal } from "../src/store";
+import { getState, listJournal, updateState } from "../src/store";
 import { setup } from "./helpers";
 
 const QUESTIONS = [
@@ -65,6 +69,61 @@ describe("questions", () => {
     });
   });
 
+  it("opens a new question when the state is set waiting again, and notifies a replaced question", async () => {
+    const requests: string[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+    const c = await setup({ fetch: fakeFetch });
+    await c.db.insert(webhooks).values({ id: "1", name: "phone", kind: "json", url: "https://hook.example.com/x" });
+    const token = await c.tokenFor("agent");
+    await c.call(token, "POST", "/api/states", { id: "s", title: "S" });
+
+    const first = await (await c.call(token, "PATCH", "/api/states/s", { status: "waiting", statusNote: "Q?" })).json();
+    await c.call(token, "PATCH", "/api/states/s", { status: "active" });
+    const again = await (await c.call(token, "PATCH", "/api/states/s", { status: "waiting", statusNote: "Q?" })).json();
+    expect(again.question.id).not.toBe(first.question.id);
+    await c.flush();
+    expect(requests).toHaveLength(2);
+
+    // Asking again while waiting is notified too; only changing the note is not.
+    const replaced = await (await c.call(token, "PATCH", "/api/states/s", { status: "waiting", questions: QUESTIONS })).json();
+    await c.call(token, "PATCH", "/api/states/s", { statusNote: "Q, reworded?" });
+    await c.flush();
+    expect(requests).toHaveLength(3);
+    const journal = await listJournal(c.db, "s", {});
+    expect(journal.at(-2)?.body).toMatch(/^Question replaced \(status: \*\*waiting\*\*\)\.\n\nQ\?\n\nQuestions \(q_/);
+
+    // The replaced question can no longer be answered.
+    await expect(answerQuestion(c.db, "s", again.question.id, [{ other: "x" }], "owner")).rejects.toMatchObject({ code: "question_closed" });
+    await answerQuestion(c.db, "s", replaced.question.id, [{ choice: 0 }, { choice: 1 }], "owner");
+  });
+
+  it("gives a question to states waiting before questions existed", async () => {
+    // The migrations up to 0002, a waiting state, then the questions migration.
+    const sqlite = new Database(":memory:");
+    const dir = resolve(__dirname, "../drizzle");
+    const apply = (file: string) => {
+      for (const stmt of readFileSync(join(dir, file), "utf8").split("--> statement-breakpoint")) if (stmt.trim()) sqlite.exec(stmt);
+    };
+    const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+    for (const f of files.filter((f) => f < "0003")) apply(f);
+    sqlite.exec("INSERT INTO states (id, title, status, status_note) VALUES ('w', 'W', 'waiting', 'Q?'), ('a', 'A', 'active', NULL)");
+    apply(files.find((f) => f.startsWith("0003"))!);
+    const rows = sqlite.prepare("SELECT id, question_id FROM states ORDER BY id").all() as { id: string; question_id: string | null }[];
+    expect(rows[0]).toEqual({ id: "a", question_id: null });
+    expect(rows[1]!.question_id).toMatch(/^q_[0-9a-f]{18}$/);
+    expect(sqlite.prepare("SELECT state_id, id, items FROM questions").all()).toEqual([{ state_id: "w", id: rows[1]!.question_id, items: "[]" }]);
+
+    // A waiting state without a question (e.g. one written by an older server) gets one when it is set waiting again.
+    const { db, call, tokenFor } = await ctx();
+    await call(await tokenFor("x"), "PATCH", "/api/states/s", { status: "waiting", statusNote: "Q?" });
+    await db.update(states).set({ questionId: null });
+    const { question } = await updateState(db, "s", { status: "waiting" }, "agent");
+    expect(question?.id).toMatch(/^q_/);
+  });
+
   it("opens a question for a state created waiting", async () => {
     const { call, token } = await ctx();
     const { state } = await (await call(token, "POST", "/api/states", { id: "w", title: "W", status: "waiting", statusNote: "Q?" })).json();
@@ -87,9 +146,26 @@ describe("questions", () => {
     await bad({ status: "waiting", questions: [{ text: "x", options: [{ label: "" }] }] }, /options\[0\]\.label is required/);
     await bad({ status: "waiting", questions: [{ text: "x", options: [{ label: "a", description: 1 }] }] }, /description must be a string/);
     await bad({ status: "waiting", questions: Array.from({ length: 11 }, () => ({ text: "x" })) }, /at most 10/);
+    await bad({ status: "waiting", questions: [{ text: "x", options: Array.from({ length: 11 }, (_, i) => ({ label: `${i}` })) }] }, /at most 10/);
+    await bad({ status: "waiting", questions: [{ text: "x".repeat(2001) }] }, /text is longer than 2000/);
+    await bad({ status: "waiting", questions: [{ text: "x", options: [{ label: "x".repeat(201) }] }] }, /label is longer than 200/);
+    await bad({ status: "waiting", questions: [{ text: "x", options: [{ label: "a", description: "x".repeat(1001) }] }] }, /description is longer than 1000/);
     // Nothing was written.
     expect((await getState(db, "s")).status).toBe("active");
     expect(await listJournal(db, "s", {})).toEqual([]);
+
+    // At the limits, and with line breaks joined so each question and choice stays one line.
+    const max = [
+      ...Array.from({ length: 9 }, () => ({ text: "x" })),
+      { text: "x".repeat(2000), options: Array.from({ length: 10 }, (_, i) => ({ label: `${i}`.padEnd(200, "y"), description: "d".repeat(1000) })) },
+    ];
+    expect((await call(token, "PATCH", "/api/states/s", { status: "waiting", questions: max })).status).toBe(200);
+    const { question } = await (
+      await call(token, "PATCH", "/api/states/s", { status: "waiting", questions: [{ text: "Which\n## name?", options: [{ label: "a\n- b", description: " c\r\nd " }] }] })
+    ).json();
+    expect(question.items).toEqual([{ text: "Which ## name?", options: [{ label: "a - b", description: "c d" }] }]);
+    await expect(answerQuestion(db, "s", question.id, [{ other: "x".repeat(10001) }], "owner")).rejects.toThrow(/longer than 10000/);
+    await answerQuestion(db, "s", question.id, [{ other: "x".repeat(10000) }], "owner");
   });
 
   it("records a reply as one decision entry and sets the status back to active", async () => {
@@ -138,12 +214,35 @@ describe("questions", () => {
   it("records only one of two concurrent replies", async () => {
     const { call, token, db } = await ctx();
     const { question } = await (await call(token, "PATCH", "/api/states/s", { status: "waiting", questions: QUESTIONS })).json();
-    const results = await Promise.allSettled([
+    const [a, b] = await Promise.allSettled([
       answerQuestion(db, "s", question.id, [{ choice: 0 }, { choice: 0 }], "owner"),
       answerQuestion(db, "s", question.id, [{ choice: 1 }, { choice: 1 }], "owner"),
     ]);
-    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(a.status).toBe("fulfilled");
+    expect(b).toMatchObject({ status: "rejected", reason: { code: "already_answered" } });
     expect((await listJournal(db, "s", {})).filter((e) => e.kind === "decision")).toHaveLength(1);
+  });
+
+  it("reads the state again when it changes between reading and writing a reply", async () => {
+    const { call, token, db } = await ctx();
+    const { question } = await (await call(token, "PATCH", "/api/states/s", { status: "waiting", statusNote: "Q?", questions: QUESTIONS })).json();
+    // The status change lands after the reply has read the state and before it writes, so the reply's entry gets no seq.
+    const [reply, change] = await Promise.allSettled([
+      answerQuestion(db, "s", question.id, [{ choice: 0 }, { choice: 0 }], "owner"),
+      updateState(db, "s", { status: "active" }, "agent"),
+    ]);
+    expect(change.status).toBe("fulfilled");
+    expect(reply).toMatchObject({ status: "rejected", reason: { code: "question_closed" } });
+    expect((await listJournal(db, "s", {})).map((e) => e.kind)).toEqual(["status", "status"]);
+    expect((await getQuestion(db, "s", question.id)).answerSeq).toBeNull();
+
+    // A concurrent change of the note alone also makes the reply read again, so its entry has the latest note.
+    const reopened = await updateState(db, "s", { status: "waiting", statusNote: "Old", questions: QUESTIONS }, "agent");
+    const [answered] = await Promise.all([
+      answerQuestion(db, "s", reopened.question!.id, [{ choice: 0 }, { choice: 0 }], "owner"),
+      updateState(db, "s", { statusNote: "New" }, "agent"),
+    ]);
+    expect(answered.entry.body).toContain("**Status note**\n\nNew");
   });
 
   it("takes the questions from a JSON file in the CLI and from an argument in MCP", async () => {
@@ -166,6 +265,9 @@ describe("questions", () => {
     stderr = "";
     expect(await run(["status", "waiting", "--questions", "bad.json"], io)).toBe(2);
     expect(stderr).toContain("--questions must be a JSON file (bad.json)");
+    stderr = "";
+    expect(await run(["status", "waiting", "--questions", "-", "--token-stdin"], { ...io, readStdin: async () => token })).toBe(2);
+    expect(stderr).toContain("stdin already carries the token");
 
     const rpc = async (method: string, params: unknown) =>
       (

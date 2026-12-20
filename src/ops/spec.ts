@@ -698,7 +698,7 @@ export const OPERATIONS = {
         tool: "set_status",
         description:
           "Set the status. waiting (with what the human should know in `note`, and optionally `questions` with choices) and completed (with a summary) notify the human. " +
-          "Setting waiting opens a question whose id the result gives; the human's reply is appended to the journal as a decision and sets the status back to active.",
+          "Setting waiting opens a question whose id the result gives.",
         params: ["id", "status", "statusNote", "questions"],
       },
       { tool: "set_title", description: "Change the title of the state.", params: ["id", "title"] },

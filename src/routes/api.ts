@@ -234,7 +234,7 @@ const handlers: Handlers = {
       questions: input.questions,
     };
     const { state, previous, question } = await updateState(deps.db, str(input, "id"), patch, actor.name);
-    notifyStatusChange(deps, state, previous, actor.name, publicOrigin(c));
+    notifyStatusChange(deps, state, previous, actor.name, publicOrigin(c), question !== undefined);
     return c.json({ state, ...(question ? { question: questionJson(question) } : {}) });
   },
 

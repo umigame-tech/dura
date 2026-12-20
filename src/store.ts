@@ -166,7 +166,8 @@ export async function updateState(
     if (title !== undefined) values.title = title;
 
     // A change into waiting, or new questions while waiting, opens a new question; leaving waiting closes it.
-    const opens = status === "waiting" && (previous.status !== "waiting" || items !== undefined);
+    // A state left waiting without a question (from before questions existed) gets one the next time it is set waiting.
+    const opens = status === "waiting" && (previous.status !== "waiting" || previous.questionId === null || items !== undefined);
     const question: Question | undefined = opens
       ? {
           stateId: id,
@@ -197,7 +198,9 @@ export async function updateState(
     const head =
       status !== previous.status
         ? `Status changed from **${previous.status}** to **${status}**.`
-        : `Status note updated (status: **${status}**).`;
+        : note !== previous.statusNote
+          ? `Status note updated (status: **${status}**).`
+          : `Question replaced (status: **${status}**).`;
     const parts = [head];
     if (note) parts.push(note);
     // The questions are kept in the journal too; a question without items is the status note above.
@@ -820,7 +823,7 @@ export function renderStateMarkdown(
     lines.push(
       question.items.length > 0 ? questionItemsMarkdown(question.items) : "_The status note is the question._",
       "",
-      "_Waiting for the human's reply. It will be appended to the journal as a decision and set the status back to active._",
+      "_Waiting for the human's decision._",
     );
   }
   lines.push("");

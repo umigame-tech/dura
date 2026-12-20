@@ -167,8 +167,12 @@ export function runInBackground(deps: Deps, work: Promise<unknown>) {
   if (deps.waitUntil) deps.waitUntil(guarded);
 }
 
-/** Called after any status change, from the API or the web UI. */
-export function notifyStatusChange(deps: Deps, state: State, previous: State, actor: string, origin: string) {
-  if (state.status === previous.status || !NOTIFY_STATUSES.includes(state.status)) return;
+/**
+ * Called after any status change, from the API or the web UI. `openedQuestion` is true when the change opened a new
+ * question, which is notified even while the state stays waiting (the agent asked again).
+ */
+export function notifyStatusChange(deps: Deps, state: State, previous: State, actor: string, origin: string, openedQuestion = false) {
+  const changed = state.status !== previous.status || (openedQuestion && state.status === "waiting");
+  if (!changed || !NOTIFY_STATUSES.includes(state.status)) return;
   runInBackground(deps, deliver(deps, buildNotification(state, previous.status, actor, origin)));
 }

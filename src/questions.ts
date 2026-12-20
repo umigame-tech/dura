@@ -19,6 +19,9 @@ export const newQuestionId = () => `q_${randomToken(9)}`;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** Trims a string and joins its lines, so a question or a choice stays one line in the Markdown it is shown in. */
+const oneLine = (v: string) => v.replace(/\s*[\r\n\u2028\u2029]+\s*/g, " ").trim();
+
 /** Checks the questions an agent sent and returns them trimmed, without unknown fields. */
 export function parseQuestionItems(value: unknown): QuestionItem[] {
   const L = QUESTION_LIMITS;
@@ -29,7 +32,7 @@ export function parseQuestionItems(value: unknown): QuestionItem[] {
     if (!isObject(item)) throw badRequest(`${at} must be an object with text and options.`);
     const unknown = Object.keys(item).find((k) => k !== "text" && k !== "options");
     if (unknown) throw badRequest(`${at} has an unknown field "${unknown}" (use text and options).`);
-    const text = typeof item.text === "string" ? item.text.trim() : "";
+    const text = typeof item.text === "string" ? oneLine(item.text) : "";
     if (!text) throw badRequest(`${at}.text is required and must be a non-blank string.`);
     if (text.length > L.text) throw badRequest(`${at}.text is longer than ${L.text} characters.`);
     const options = item.options ?? [];
@@ -43,13 +46,13 @@ export function parseQuestionItems(value: unknown): QuestionItem[] {
         if (!isObject(o)) throw badRequest(`${oat} must be an object with label and an optional description.`);
         const extra = Object.keys(o).find((k) => k !== "label" && k !== "description");
         if (extra) throw badRequest(`${oat} has an unknown field "${extra}" (use label and description).`);
-        const label = typeof o.label === "string" ? o.label.trim() : "";
+        const label = typeof o.label === "string" ? oneLine(o.label) : "";
         if (!label) throw badRequest(`${oat}.label is required and must be a non-blank string.`);
         if (label.length > L.label) throw badRequest(`${oat}.label is longer than ${L.label} characters.`);
         if (labels.has(label)) throw badRequest(`${at}.options has the label ${JSON.stringify(label)} twice.`);
         labels.add(label);
         if (o.description !== undefined && typeof o.description !== "string") throw badRequest(`${oat}.description must be a string.`);
-        const description = o.description?.trim();
+        const description = o.description === undefined ? undefined : oneLine(o.description);
         if (description && description.length > L.description) throw badRequest(`${oat}.description is longer than ${L.description} characters.`);
         return description ? { label, description } : { label };
       }),
@@ -111,7 +114,7 @@ export function answerMarkdown(question: Question, note: string | null, answers:
   items.forEach((item, i) => {
     const a = answers[i]!;
     lines.push("");
-    if (item) lines.push(`**${i + 1}. ${item.text.replace(/\s*\n\s*/g, " ")}**`, "");
+    if (item) lines.push(`**${i + 1}. ${item.text}**`, "");
     lines.push("choice" in a ? `Answer: ${a.label}` : `Answer (in their own words):\n\n${a.other}`);
   });
   return lines.join("\n");
@@ -166,7 +169,13 @@ export async function answerQuestion(
     const body = answerMarkdown(question, previous.statusNote, answers);
     const ts = nowIso();
     const seq = (await lastJournalSeq(db, stateId)) + 1;
-    const stillOpen = and(eq(states.id, stateId), eq(states.status, "waiting"), eq(states.questionId, questionId));
+    // The status note is in the entry, so a concurrent change to it makes the reply read the state again too.
+    const stillOpen = and(
+      eq(states.id, stateId),
+      eq(states.status, "waiting"),
+      eq(states.questionId, questionId),
+      previous.statusNote === null ? isNull(states.statusNote) : eq(states.statusNote, previous.statusNote),
+    );
     try {
       await atomic(db, [
         // The seq is NULL (failing the whole write) unless the question is still open, as in updateState.

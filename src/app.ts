@@ -88,6 +88,8 @@ export function createApp(deps: Deps) {
 
   // API: bearer tokens (agents) or the browser session (web UI).
   app.use("/api/*", async (c, next) => {
+    // The guide is public: a stale or malformed Authorization header must not turn it into a 401.
+    if (c.req.path === "/api/guide") return next();
     const actor = await resolveActor(c);
     // Cookie-authenticated writes must come from our own pages.
     if (actor?.type === "owner" && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !c.req.header("Authorization")) {

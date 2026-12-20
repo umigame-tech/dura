@@ -195,6 +195,21 @@ describe("markdown state view", () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("If-Match");
   });
+
+  it("serves the guide even with an invalid or malformed Authorization header", async () => {
+    const { call } = await setup();
+    expect((await call("not-a-token", "GET", "/api/guide")).status).toBe(200);
+    expect((await call(null, "GET", "/api/guide", undefined, { Authorization: "Basic xyz" })).status).toBe(200);
+    // Other endpoints still reject the same token.
+    expect((await call("not-a-token", "GET", "/api/states")).status).toBe(401);
+  });
+
+  it("returns errors as plain text when Markdown is requested", async () => {
+    const { call } = await setup();
+    const res = await call(null, "GET", "/api/states", undefined, { Accept: "text/markdown" });
+    expect(res.status).toBe(401);
+    expect(await res.text()).toMatch(/^Error \(unauthorized\): /);
+  });
 });
 
 describe("token permissions", () => {

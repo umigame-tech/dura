@@ -20,7 +20,11 @@ export const REVISION_LIMIT = { default: 20, max: 100 } as const;
  */
 export const RESUME = { page: 100, maxChars: 2000, summaryAfter: 20 } as const;
 
-export type ParamType = "string" | "integer" | "boolean" | "record";
+/** The largest image accepted, in bytes (10 MB). */
+export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+
+/** "bytes" is binary data: the raw request body over REST, a file path in the CLI, base64 over MCP. */
+export type ParamType = "string" | "integer" | "boolean" | "record" | "bytes";
 
 export interface CliParam {
   /** Flag name without the dashes. Default: the param name in kebab case. */
@@ -41,6 +45,8 @@ export interface CliParam {
   readonly required?: boolean;
   /** A record flag: repeatable `--flag name=<file>`, each file read into the record. */
   readonly files?: true;
+  /** A bytes param: the positional value is the path of a file whose bytes are sent. */
+  readonly path?: true;
 }
 
 export interface McpParam {
@@ -85,8 +91,13 @@ export interface Operation {
   /** One line for the endpoint list of the guide. */
   readonly doc: string;
   readonly params: readonly Param[];
-  /** When the request body is not JSON, the whole body is this param; the other body params come from the query. */
+  /**
+   * When the request body is not JSON, the whole body is this param; the other body params come from the query.
+   * A bytes param is always the raw body.
+   */
   readonly rawBody?: string;
+  /** The successful response is binary (e.g. an image) rather than JSON or Markdown; its Content-Type says what. */
+  readonly response?: "bytes";
   /** At most one of these params may be given. */
   readonly exclusive?: readonly string[];
   /** At least one of these params must be given. */
@@ -542,6 +553,66 @@ export const OPERATIONS = {
         "Append an entry to the journal. Use kind report for work reports (what changed, the result, links, the next step) and decision for decisions.",
     },
   },
+  uploadImage: {
+    method: "POST",
+    path: "/states/:id/images",
+    auth: "write",
+    markdown: "no",
+    doc: "upload an image (PNG, JPEG, WebP or GIF, at most 10 MB) sent as the raw request body",
+    params: [
+      stateId,
+      {
+        name: "data",
+        type: "bytes",
+        in: "body",
+        required: true,
+        description: "The image: PNG, JPEG, WebP or GIF (not SVG), at most 10 MB",
+        cli: { positional: true, path: true, label: "<file>" },
+      },
+      {
+        name: "alt",
+        type: "string",
+        in: "query",
+        omitBlank: true,
+        description: "Alt text for the Markdown reference in the response (default: image)",
+        cli: { label: "<text>", help: "alt text for the Markdown reference (default: image)" },
+      },
+    ],
+    rawBody: "data",
+    cli: { command: "image put", summary: "Upload an image file and print the Markdown that shows it" },
+    mcp: {
+      tool: "upload_image",
+      description:
+        "Upload an image (PNG, JPEG, WebP or GIF, at most 10 MB; base64 in `data`), e.g. a screenshot for a work report. " +
+        "Returns the Markdown that shows it, to put in a journal entry, section or summary. " +
+        "If you can run the dura CLI, use `dura image put <file>` instead: base64 in a tool call takes much of the context.",
+    },
+  },
+  getImage: {
+    method: "GET",
+    path: "/states/:id/images/:imageId",
+    auth: "read",
+    markdown: "no",
+    response: "bytes",
+    doc: "the bytes of an image, with its Content-Type",
+    params: [
+      stateId,
+      {
+        name: "imageId",
+        type: "string",
+        in: "path",
+        required: true,
+        description: "Image id: the last segment of the image URL /api/states/<state>/images/<imageId>",
+        cli: { positional: true, label: "<imageId>" },
+      },
+    ],
+    cli: { command: "image get", summary: "Save an image to the file given with -o (- for stdout)" },
+    mcp: {
+      tool: "get_image",
+      description:
+        "Read an image of the state, e.g. one shown in Markdown as ![...](/api/states/<state>/images/<imageId>); pass the last segment of that URL as imageId.",
+    },
+  },
   updateState: {
     method: "PATCH",
     path: "/states/:id",
@@ -610,7 +681,13 @@ export function queryString(op: Operation, values: Record<string, unknown>): str
   return pairs.length ? `?${new URLSearchParams(pairs)}` : "";
 }
 
-const TYPE_NAMES = { string: "a string", integer: "a non-negative integer", boolean: "a boolean", record: "an object of strings" };
+const TYPE_NAMES = {
+  string: "a string",
+  integer: "a non-negative integer",
+  boolean: "a boolean",
+  record: "an object of strings",
+  bytes: "binary data",
+};
 
 /** "a string", "a non-negative integer or null", ... */
 export const typeName = (p: Param) => `${TYPE_NAMES[p.type]}${p.nullable ? " or null" : ""}`;
@@ -626,6 +703,8 @@ export function hasType(p: Param, v: unknown): boolean {
       return typeof v === "boolean";
     case "record":
       return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
+    case "bytes":
+      return v instanceof Uint8Array;
   }
 }
 
@@ -635,9 +714,16 @@ export function ifMatchHeader(op: Operation, values: Record<string, unknown>): R
   return p && values[p.name] !== undefined ? { "If-Match": String(values[p.name]) } : {};
 }
 
-/** The JSON body of the given params, or undefined when the operation has none. */
-export function jsonBody(op: Operation, values: Record<string, unknown>): string | undefined {
+/**
+ * The request body of the given params with its Content-Type, or undefined when the operation has none:
+ * the bytes of a bytes param as they are, else JSON. An operation with a bytes param takes its other params in the
+ * path or the query, since the body holds only the bytes.
+ */
+export function requestBody(op: Operation, values: Record<string, unknown>): { body: string | Uint8Array; contentType: string } | undefined {
   const fields = op.params.filter((p) => p.in === "body");
   if (fields.length === 0) return undefined;
-  return JSON.stringify(Object.fromEntries(fields.filter((p) => values[p.name] !== undefined).map((p) => [p.name, values[p.name]])));
+  const bytes = fields.find((p) => p.type === "bytes");
+  if (bytes) return { body: values[bytes.name] as Uint8Array, contentType: "application/octet-stream" };
+  const json = Object.fromEntries(fields.filter((p) => values[p.name] !== undefined).map((p) => [p.name, values[p.name]]));
+  return { body: JSON.stringify(json), contentType: "application/json" };
 }

@@ -32,6 +32,8 @@ dura summary get                            Journal summary to stdout, its versi
 dura summary put --covered 41 --version 3 < summary.md  Write the summary (omit --version to create it)
 dura status waiting --note "Which name?"
 dura title "Rewrite search (phase 2)"       Change the title of the state
+dura image put shot.png --alt "Settings"    Upload an image; prints the Markdown that shows it
+dura image get <imageId> -o shot.png        Save an image (-o - for stdout)
 dura create --id search --title "Rewrite search" --section goal=goal.md  Create a state (--section repeats)
 dura section revisions tasks                Versions of a section, newest first (--before for older ones)
 dura summary revisions                      Versions of the summary, newest first (--before for older ones)

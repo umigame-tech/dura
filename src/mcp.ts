@@ -4,7 +4,7 @@ import { publicOrigin, resolveActor } from "./auth";
 import type { AppEnv } from "./env";
 import { ApiError } from "./lib/errors";
 import { parseMarkdownError, versionFromEtag, writtenMessage } from "./ops/messages";
-import { argOf, fillPath, hasType, ifMatchHeader, isSummaryOperation, jsonBody, mcpTools, operations, queryString, RESUME, typeName, type Operation, type OperationId, type Param } from "./ops/spec";
+import { argOf, fillPath, hasType, ifMatchHeader, isSummaryOperation, mcpTools, operations, queryString, requestBody, RESUME, typeName, type Operation, type OperationId, type Param } from "./ops/spec";
 
 /**
  * MCP (Streamable HTTP) adapter. Stateless and JSON-only: every tool call is translated into a
@@ -38,15 +38,15 @@ interface Tool {
   name: string;
   description: string;
   inputSchema: Json;
-  call: (args: Json, api: Api) => Promise<string>;
+  /** Text, or MCP content items (an image). */
+  call: (args: Json, api: Api) => Promise<string | Json[]>;
 }
 
-type Api = (method: string, path: string, init?: { body?: string; headers?: Record<string, string> }) => Promise<Response>;
+type Api = (method: string, path: string, init?: { body?: string | Uint8Array; headers?: Record<string, string> }) => Promise<Response>;
 
 class ToolError extends Error {}
 
 const MD = { Accept: "text/markdown" };
-const JSON_BODY = { "Content-Type": "application/json" };
 
 /** Returns the body of a successful response, or throws the API error with a next step for MCP. */
 export async function ok(res: Response, args: Json, target: "section" | "summary" = "section"): Promise<string> {
@@ -117,8 +117,9 @@ const requiredFor = (p: Param) => p.mcp?.required ?? p.required ?? false;
 function schemaOf(params: readonly Param[]): Json {
   const properties: Json = {};
   for (const p of params) {
-    const prop: Json = { type: p.type === "record" ? "object" : p.type };
+    const prop: Json = { type: p.type === "record" ? "object" : p.type === "bytes" ? "string" : p.type };
     if (p.type === "record") prop.additionalProperties = { type: "string" };
+    if (p.type === "bytes") prop.contentEncoding = "base64";
     if (p.enum) prop.enum = p.enum;
     if (p.type === "integer") prop.minimum = p.minimum ?? 0;
     if (p.maximum !== undefined) prop.maximum = p.maximum;
@@ -136,6 +137,7 @@ function inputOf(op: Operation, params: readonly Param[], args: Json): Json {
     const key = argOf(p);
     // null means "not given", as before the spec; clearing a value over MCP is not offered.
     let v = args[key] === null ? undefined : args[key];
+    if (p.type === "bytes" && v !== undefined) v = fromBase64(key, v);
     if (v !== undefined && !hasType(p, v)) throw new ToolError(`${key} must be ${typeName({ ...p, nullable: false })}.`);
     if (typeof v === "string" && p.omitBlank && !v.trim()) v = undefined;
     if (typeof v === "string") {
@@ -155,6 +157,22 @@ function inputOf(op: Operation, params: readonly Param[], args: Json): Json {
   return input;
 }
 
+/** Decodes a bytes argument. Whitespace (line breaks in wrapped base64) is ignored; anything else must be base64. */
+function fromBase64(key: string, v: unknown): Uint8Array {
+  const text = typeof v === "string" ? v.replace(/\s+/g, "") : undefined;
+  if (text === undefined || !/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 === 1) {
+    throw new ToolError(`${key} must be base64 (the bytes of the file, not a path or a data: URL).`);
+  }
+  const bin = atob(text.padEnd(Math.ceil(text.length / 4) * 4, "="));
+  return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
 /** How a tool shows a read whose headers matter. Writes are reported by writtenMessage. */
 const OUTPUT: Partial<Record<OperationId, (res: Response, text: string) => string>> = {
   getSection: (res, text) => `<!-- version: ${versionFromEtag(res.headers.get("ETag"))} -->\n\n${text}`,
@@ -172,9 +190,18 @@ const TOOLS: Tool[] = operations().flatMap(([id, op]) =>
       inputSchema: schemaOf(tool.params),
       call: async (args, api) => {
         const input = inputOf(op, tool.params, args);
-        const body = jsonBody(op, input);
-        const headers = { ...(op.markdown === "no" ? {} : MD), ...(body !== undefined ? JSON_BODY : {}), ...ifMatchHeader(op, input) };
-        const res = await api(op.method, `${fillPath(op, input as Record<string, string | number>)}${queryString(op, input)}`, { body, headers });
+        const body = requestBody(op, input);
+        const headers = {
+          ...(op.markdown === "no" ? {} : MD),
+          ...(body !== undefined ? { "Content-Type": body.contentType } : {}),
+          ...ifMatchHeader(op, input),
+        };
+        const path = `${fillPath(op, input as Record<string, string | number>)}${queryString(op, input)}`;
+        const res = await api(op.method, path, { body: body?.body, headers });
+        if (op.response === "bytes" && res.ok) {
+          const mimeType = res.headers.get("Content-Type") ?? "application/octet-stream";
+          return [{ type: "image", data: toBase64(new Uint8Array(await res.arrayBuffer())), mimeType }];
+        }
         const text = await ok(res, args, isSummaryOperation(op) ? "summary" : "section");
         return OUTPUT[id]?.(res, text) ?? writtenMessage(id, text, input) ?? text;
       },
@@ -224,7 +251,8 @@ async function dispatch(msg: RpcRequest, api: Api): Promise<Json | null> {
       if (!tool) return rpcError(msg.id, -32602, `Unknown tool: ${String(params.name)}.`);
       const args = (typeof params.arguments === "object" && params.arguments !== null ? params.arguments : {}) as Json;
       try {
-        return result({ content: [{ type: "text", text: await tool.call(args, api) }] });
+        const out = await tool.call(args, api);
+        return result({ content: typeof out === "string" ? [{ type: "text", text: out }] : out });
       } catch (err) {
         if (!(err instanceof ToolError)) throw err;
         return result({ content: [{ type: "text", text: err.message }], isError: true });
@@ -263,7 +291,7 @@ export async function handleMcp(c: Context<AppEnv>, fetchApp: (req: Request) => 
 
   const base = new URL(c.req.url).origin;
   const api: Api = (method, path, init = {}) =>
-    Promise.resolve(fetchApp(new Request(`${base}/api${path}`, { method, body: init.body, headers: { Authorization: authorization, ...init.headers } })));
+    Promise.resolve(fetchApp(new Request(`${base}/api${path}`, { method, body: init.body as BodyInit | undefined, headers: { Authorization: authorization, ...init.headers } })));
 
   const messages = Array.isArray(body) ? (body as RpcRequest[]) : [body as RpcRequest];
   if (messages.length === 0) return c.json(rpcError(null, -32600, "Empty batch."), 400);

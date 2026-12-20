@@ -3,6 +3,7 @@ import { createToken } from "../src/auth";
 import { sessions } from "../src/db/schema";
 import type { Deps } from "../src/env";
 import { nowIso, sha256 } from "../src/lib/util";
+import { memoryImageStore } from "../src/images";
 import { openDatabase } from "../src/node";
 
 export const ORIGIN = "http://localhost";
@@ -14,7 +15,7 @@ export type TestResponse = Omit<Response, "json"> & { json(): Promise<any> };
 export async function setup(overrides: Partial<Deps> = {}) {
   const db = openDatabase(":memory:");
   const pending: Promise<unknown>[] = [];
-  const deps: Deps = { db, config: { setupToken: "setup-secret" }, waitUntil: (p) => pending.push(p), ...overrides };
+  const deps: Deps = { db, config: { setupToken: "setup-secret" }, images: memoryImageStore(), waitUntil: (p) => pending.push(p), ...overrides };
   const hono = createApp(deps);
   const app = { request: (path: string, init?: RequestInit) => hono.request(path, init) as unknown as Promise<TestResponse> };
 

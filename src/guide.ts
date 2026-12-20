@@ -1,4 +1,4 @@
-import { cliCommands, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
+import { cliCommands, IMAGE_MAX_BYTES, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
 
 /** Usage guide for agents, served at GET /api/guide as Markdown. */
 export function guideMarkdown(origin: string): string {
@@ -59,6 +59,9 @@ A **state** has a status and two kinds of content:
 - **Journal summary** (optional, one per state): a Markdown summary of the journal for resuming,
   saved together with \`coveredThroughSeq\`, the last journal seq it reflects. It is versioned
   like a section. A new session reads the summary and only the journal entries after that seq.
+- **Images** (PNG, JPEG, WebP or GIF, at most ${IMAGE_MAX_BYTES / 1024 / 1024} MB each) belong to a state. Markdown anywhere
+  in the state shows one as \`![alt](/api/states/<state>/images/<imageId>)\`. Images are never deleted
+  automatically, since earlier versions and journal entries may still show them.
 
 Status is one of \`active\`, \`waiting\`, \`completed\`, \`abandoned\`.
 Changing it to \`waiting\` or \`completed\` notifies the human.
@@ -192,6 +195,16 @@ Change the title of the state:
 
     dura title "Rewrite search (phase 2)"
 
+Attach an image, e.g. a screenshot for a report. The command prints the Markdown that shows it
+(on stdout, so it can be appended to a file); put that in a journal entry, a section or the summary:
+
+    dura image put screenshot.png --alt "Settings page after the fix"
+
+To look at an image that Markdown shows as \`![...](/api/states/<state>/images/<imageId>)\`,
+save it by its id (\`-o -\` writes it to stdout):
+
+    dura image get <imageId> -o image.png
+
 If the state does not exist, confirm its title and goal with the human, then create it
 (with a token permitted to create states; \`--section\` repeats and reads each file):
 
@@ -213,6 +226,8 @@ remain, the output says so; pass the version it gives as \`--before\` (JSON has 
   with enough context to be unique.
 - \`428 precondition_required\`: the section exists; read it and pass \`--version\`.
 - \`422 seq_out_of_range\` (summary): \`--covered\` is beyond the last journal entry.
+- \`413 image_too_large\` / \`415 unsupported_image_type\`: images must be PNG, JPEG, WebP or GIF
+  (not SVG) and at most ${IMAGE_MAX_BYTES / 1024 / 1024} MB.
 
 The same version rules apply to the journal summary: on a conflict, read it again with
 \`dura summary get\`, read the journal after its covered seq, merge, and retry.
@@ -319,6 +334,14 @@ use \`completed\` with a short summary when the goal's done-criteria are met:
       -d '{"status": "waiting", "statusNote": "Should the API keep v1 compatibility?"}' \\
       "$DURA_URL/api/states/$DURA_STATE"
 
+Upload an image as the raw request body (the format is told from its bytes; \`alt\` is only used in the
+returned \`image.markdown\`), and download one by its id:
+
+    curl -sS -X POST -H "Authorization: Bearer $DURA_TOKEN" -H "Content-Type: image/png" \\
+      --data-binary @screenshot.png "$DURA_URL/api/states/$DURA_STATE/images?alt=Settings%20page"
+    curl -sS -H "Authorization: Bearer $DURA_TOKEN" -o image.png \\
+      "$DURA_URL/api/states/$DURA_STATE/images/<imageId>"
+
 After confirming the title and goal with the human, create a new state
 (only with a token that is not limited to specific states):
 
@@ -357,9 +380,11 @@ function endpointList(): string {
       const body = op.params.filter((p) => p.in === "body").map((p) => `${p.name}${p.required ? "" : "?"}`);
       const version = op.params.find((p) => p.in === "ifMatch");
       const rawQuery = op.params.filter((p) => p.in === "body" && op.rawBody !== undefined && p.name !== op.rawBody).map((p) => `?${p.name}=`);
+      const bytes = op.params.some((p) => p.type === "bytes");
       const notes = [
-        body.length ? `{${body.join(", ")}}${op.rawBody ? ` or a Markdown body${rawQuery.length ? ` with ${rawQuery.join(", ")}` : ""}` : ""}` : "",
+        bytes ? "" : body.length ? `{${body.join(", ")}}${op.rawBody ? ` or a Markdown body${rawQuery.length ? ` with ${rawQuery.join(", ")}` : ""}` : ""}` : "",
         query.length ? `(${query.join(", ")})` : "",
+        op.response === "bytes" ? "(binary response)" : "",
         version ? (version.required ? "(If-Match required)" : "(If-Match: version)") : "",
       ].filter(Boolean);
       return `    ${op.method.padEnd(6)} ${`/api${op.path}`.padEnd(45)} ${[op.doc, ...notes].join(" ")}`;

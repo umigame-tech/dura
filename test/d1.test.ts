@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import type { DB } from "../src/db";
 import * as schema from "../src/db/schema";
+import { getImage, r2ImageStore, uploadImage } from "../src/images";
 import {
   appendJournal,
   createState,
@@ -25,13 +26,13 @@ import {
 
 // The same atomic writes as test/atomic.test.ts, on the real drizzle D1 driver (batch) against wrangler's local D1.
 describe("atomic writes on D1", () => {
-  let proxy: Awaited<ReturnType<typeof getPlatformProxy<{ DB: D1Database }>>>;
+  let proxy: Awaited<ReturnType<typeof getPlatformProxy<{ DB: D1Database; IMAGES: R2Bucket }>>>;
   let d1: D1Database;
   let db: DB;
   const persist = mkdtempSync(join(tmpdir(), "dura-d1-"));
 
   beforeAll(async () => {
-    proxy = await getPlatformProxy<{ DB: D1Database }>({
+    proxy = await getPlatformProxy<{ DB: D1Database; IMAGES: R2Bucket }>({
       configPath: resolve(__dirname, "../wrangler.toml"),
       persist: { path: persist },
     });
@@ -213,4 +214,17 @@ describe("atomic writes on D1", () => {
     // The page footer the routes build from these reads names the unread range on D1 as well.
     expect(journalFooter(25, await lastJournalSeq(db, "resume"))).toContain("Entries after #25 (through #61) are not shown");
   }, 30_000);
+
+  it("stores an image in R2 and its row in D1, and reads both back", async () => {
+    await createState(db, { id: "img", title: "Img" }, "me");
+    const store = r2ImageStore(proxy.env.IMAGES);
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7]);
+    const image = await uploadImage(db, store, "img", png, "me");
+    expect(image).toMatchObject({ stateId: "img", contentType: "image/png", size: png.byteLength });
+    expect((await proxy.env.IMAGES.head(`img/${image.id}`))?.httpMetadata?.contentType).toBe("image/png");
+    const got = await getImage(db, store, "img", image.id);
+    expect(got.data).toEqual(png);
+    expect(await count("images", "img")).toBe(1);
+    await expect(getImage(db, store, "img", "nope")).rejects.toMatchObject({ code: "image_not_found" });
+  });
 });

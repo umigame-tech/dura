@@ -8,6 +8,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { createApp } from "./app";
 import type { DB } from "./db";
 import * as schema from "./db/schema";
+import { fileImageStore, imageDirFor } from "./image-files";
 
 export function openDatabase(path: string): DB {
   if (path !== ":memory:") mkdirSync(dirname(resolve(path)), { recursive: true });
@@ -24,9 +25,11 @@ export function openDatabase(path: string): DB {
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
-  const db = openDatabase(process.env.DURA_DB_PATH ?? "./data/dura.db");
+  const dbPath = process.env.DURA_DB_PATH ?? "./data/dura.db";
+  const db = openDatabase(dbPath);
   const app = createApp({
     db,
+    images: fileImageStore(process.env.DURA_IMAGES_DIR ?? imageDirFor(dbPath)),
     config: {
       setupToken: process.env.DURA_SETUP_TOKEN,
       origin: process.env.DURA_ORIGIN,

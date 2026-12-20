@@ -126,7 +126,9 @@ export async function parseInput(c: Context<AppEnv>, op: Operation): Promise<Inp
   const bodyParams = op.params.filter((p) => p.in === "body");
   let json: Record<string, unknown> | undefined;
   if (bodyParams.length > 0) {
-    if (op.rawBody !== undefined && !isJson(c)) input[op.rawBody] = await c.req.text();
+    const raw = bodyParams.find((p) => p.name === op.rawBody);
+    if (raw?.type === "bytes") input[raw.name] = new Uint8Array(await c.req.arrayBuffer());
+    else if (op.rawBody !== undefined && !isJson(c)) input[op.rawBody] = await c.req.text();
     else json = await jsonObject(c);
   }
 

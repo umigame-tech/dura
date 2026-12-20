@@ -116,6 +116,8 @@ dura summary get                            要約を stdout に、version と�
 dura summary put --covered 41 --version 3 < summary.md  要約の書き込み（新規作成のときは --version を省きます）
 dura status waiting --note "名前はどちらにしますか？"
 dura title "検索の書き直し（第 2 期）"          State のタイトルを変える
+dura image put shot.png --alt "設定画面"      画像をアップロードし、表示用の Markdown を stdout に出します
+dura image get <imageId> -o shot.png        画像を保存します（-o - で stdout）
 dura create --id search --title "検索の書き直し" --section goal=goal.md  State を作る（--section は繰り返せます）
 dura section revisions tasks                セクションの版（新しい順、既定 20 件。古い版は --before）
 dura summary revisions                      要約の版（新しい順、各版の反映済みの seq 付き。古い版は --before）
@@ -174,6 +176,8 @@ claude mcp add --transport http dura https://dura.example.com/mcp --header "Auth
 | `put_summary` | `dura summary put` |
 | `list_summary_revisions` | `dura summary revisions` |
 | `append_journal` | `dura log` |
+| `upload_image` | `dura image put`（`data` に base64。CLI が使えるならそちらを使います） |
+| `get_image` | `dura image get`（MCP の image content で返します） |
 | `set_status` | `dura status` |
 | `set_title` | `dura title` |
 
@@ -234,6 +238,12 @@ docker run -p 8787:8787 -v dura-data:/data -e DURA_SETUP_TOKEN=... -e DURA_ORIGI
 npx wrangler d1 create dura
 ```
 
+画像は R2 バケット `dura-images`（バインディング名 `IMAGES`）に保存します。バケットがなければ、Wrangler が最初のデプロイで作ります。先に作っておく場合は次のコマンドです。バインディングがないと、画像のアップロードと取得は `501 images_not_configured` になります。
+
+```bash
+npx wrangler r2 bucket create dura-images
+```
+
 `npm run worker:deploy` は、マイグレーションを適用してからデプロイします。
 
 ```bash
@@ -273,6 +283,7 @@ npx wrangler secret delete DURA_SETUP_TOKEN
 | `DURA_NAME` | パスキーの登録画面に表示する名前です（既定値: `dura`） |
 | `DURA_VAPID_SUBJECT` | Web Push の連絡先（`mailto:` か `https:`）です。既定値はオリジンです |
 | `DURA_DB_PATH` | Node 版の SQLite ファイルの場所です（既定値: `./data/dura.db`） |
+| `DURA_IMAGES_DIR` | Node 版の画像の保存先です（既定値: `DURA_DB_PATH` と同じディレクトリの `images/`。Docker のボリューム 1 つで DB と画像をまとめてバックアップできます） |
 | `PORT` / `HOST` | Node 版の待ち受けポートとアドレスです（既定値: `8787` / `0.0.0.0`） |
 
 ## 開発
@@ -308,6 +319,7 @@ src/
   node.ts           Node + better-sqlite3 のエントリポイント
   worker.ts         Cloudflare Workers + D1 のエントリポイント
   store.ts          State / セクション / ジャーナルの操作
+  images.ts         画像の検証と保存（保存先は R2 かファイル。image-files.ts が Node のファイル保存）
   auth.ts           Bearer トークンとセッション
   notify.ts         通知の配信（Web Push / Webhook）
   guide.ts          /api/guide の本文

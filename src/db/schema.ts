@@ -97,6 +97,24 @@ export const journalSummaryRevisions = sqliteTable(
   (t) => [primaryKey({ columns: [t.stateId, t.version] })],
 );
 
+// The images of a state. The bytes are kept outside the database (an R2 bucket on Workers, files on Node);
+// a row says which images exist. Images are never deleted automatically, since old section versions and
+// journal entries may still show them.
+export const images = sqliteTable(
+  "images",
+  {
+    stateId: text("state_id")
+      .notNull()
+      .references(() => states.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    contentType: text("content_type").notNull(),
+    size: integer("size").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.stateId, t.id] })],
+);
+
 // Named bearer tokens for agents. Only the SHA-256 hash of the secret is stored.
 export const tokens = sqliteTable(
   "tokens",

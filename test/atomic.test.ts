@@ -150,13 +150,17 @@ describe("atomic writes (Node / better-sqlite3)", () => {
     const { db } = await setup();
     await createState(db, { id: "s", title: "S" }, "me");
 
-    const [renamed] = await Promise.all([
-      updateState(db, "s", { title: "T", status: "active" }, "me"),
+    // Both read active; waiting is written first, then the rename, which must not write back the active it read.
+    const [, renamed] = await Promise.all([
       updateState(db, "s", { status: "waiting" }, "me"),
+      updateState(db, "s", { title: "T" }, "me"),
     ]);
-    expect(renamed.previous.status).toBe(renamed.state.status); // No change of its own to notify.
+    expect([renamed.previous.status, renamed.state.status]).toEqual(["active", "active"]); // Nothing of its own to notify.
     const [s] = await db.select().from(states);
     expect([s?.title, s?.status]).toEqual(["T", "waiting"]);
+    expect((await db.select().from(journalEntries)).map((e) => e.body)).toEqual([
+      "Status changed from **active** to **waiting**.",
+    ]);
   });
 
   it("takes the next seq when a journal append takes it first", async () => {

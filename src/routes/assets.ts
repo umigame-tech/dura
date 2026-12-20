@@ -138,6 +138,10 @@ details summary { cursor: pointer; }
 textarea.dropping { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .image-row { margin-top: -4px; }
 .image-row .flash { flex-basis: 100%; margin: 0; white-space: pre-line; }
+.connection-list { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 6px; }
+.connection-list li { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+.connection-list .title, .card .row > a.title { font-weight: 600; }
+.connection-list .description { color: var(--muted); font-size: 0.9em; margin-top: 2px; white-space: pre-line; overflow-wrap: anywhere; }
 .image-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
 .image-list li { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); gap: 14px; align-items: start; margin: 0; }
 .image-list img { display: block; max-width: 100%; max-height: 200px; border-radius: 6px; background: var(--code); }

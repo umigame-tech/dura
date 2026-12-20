@@ -22,10 +22,12 @@ export function createApp(deps: Deps) {
   // an agent can put data in an image URL that the browser then requests. Close it with img-src 'self' (or a list of
   // hosts, or an image proxy) if that matters more than external images.
   // Decided (2026-12-20) to keep it open. Whoever writes such a URL already holds the data, and an image cannot read
-  // the page or carry this site's cookies (Referrer-Policy keeps the page URL out too). What it adds is mainly what the
-  // viewer's browser reveals or does: its IP address, User-Agent and when each page is opened, and GET requests to
-  // any host the browser can reach, including localhost and the local network. If agents run without direct network
-  // access, image URLs become their way out, so revisit this decision then.
+  // the page or send this site's cookies to another site (Referrer-Policy keeps the page URL out too). Images pointing
+  // at this site itself do carry the session cookie, with img-src 'self' as well, so GET routes must stay free of
+  // side effects. What opening img-src adds is mainly what the viewer's browser reveals or does: its IP address,
+  // User-Agent and when each page is opened, and GET requests to any host the browser can reach, including localhost
+  // and the local network. If agents run without direct network access, image URLs become their way out, so revisit
+  // this decision then.
   // Referrer-Policy must not be no-referrer: browsers then send "Origin: null" on form posts, and the CSRF checks
   // reject them. hono's defaults also send Cross-Origin-Resource-Policy: same-origin, so other sites cannot embed
   // these responses; nothing here is meant to be embedded.

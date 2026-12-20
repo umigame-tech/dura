@@ -7,6 +7,7 @@ import { ASSET_VERSION, contentVersion, ICON } from "../src/routes/assets";
 import { INLINE_SCRIPT, INLINE_SCRIPT_SHA256 } from "../src/ui/layout";
 import { SOURCE_ICON_SHA256 } from "../src/routes/icons";
 import { base64urlEncode, ID_PATTERN, SECTION_NAME_PATTERN } from "../src/lib/util";
+import { createToken, listTokens } from "../src/auth";
 import { ORIGIN, setup } from "./helpers";
 
 async function loggedIn(overrides: Partial<Deps> = {}) {
@@ -299,6 +300,41 @@ describe("web UI", () => {
     const secret = /dura_[A-Za-z0-9_-]+/.exec(html)![0];
     const res = await call(secret, "POST", "/api/states/x/journal", { kind: "report", body: "done" });
     expect((await res.json()).entry.actor).toBe("codex");
+  });
+
+  it("refuses to issue a token limited to a state that does not exist", async () => {
+    const { db, post } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    const res = await post("/settings/tokens", { name: "codex", scope: "write", stateIds: "x, y-typo" });
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain("No token was issued. No such state: y-typo.");
+    expect(html).not.toMatch(/dura_[A-Za-z0-9_-]{20,}/);
+    expect(await listTokens(db)).toHaveLength(0);
+  });
+
+  it("stores a token's state limit without duplicates", async () => {
+    const { db, post } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    await post("/settings/tokens", { name: "codex", scope: "read", stateIds: "x, x ,x" });
+    const [token] = await listTokens(db);
+    expect(token!.stateIds).toEqual(["x"]);
+  });
+
+  it("rejects a token state limit that is not a state ID, even for a state not created yet", async () => {
+    const { db } = await loggedIn();
+    await expect(createToken(db, { name: "t", scope: "read", stateIds: ["ok", "Bad ID"] })).rejects.toThrow(
+      'Not a valid state ID: "Bad ID".',
+    );
+    expect((await createToken(db, { name: "t", scope: "read", stateIds: [" later "] })).token.stateIds).toEqual(["later"]);
+  });
+
+  it("shows an invalid token name as an error on the page", async () => {
+    const { db, post } = await loggedIn();
+    const res = await post("/settings/tokens", { name: "  ", scope: "write", stateIds: "" });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("No token was issued. Token name is required.");
+    expect(await listTokens(db)).toHaveLength(0);
   });
 
   it("sends a test push to one device", async () => {

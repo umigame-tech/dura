@@ -726,11 +726,31 @@ ui.post("/settings/tokens", async (c) => {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const { token, secret } = await createToken(c.get("deps").db, {
-    name: f.name ?? "",
-    scope: f.scope === "read" ? "read" : "write",
-    stateIds: stateIds.length ? stateIds : null,
-  });
+  const { db } = c.get("deps");
+  // The form lists the states that exist, so a name that matches none is most likely a typo. (The token itself may
+  // name a state that does not exist yet; see createToken.)
+  const known = new Set((await listStates(db, { ids: stateIds })).map((s) => s.id));
+  const unknown = [...new Set(stateIds.filter((s) => !known.has(s)))];
+  if (unknown.length > 0) {
+    return settingsPage(c, {
+      kind: "error",
+      text: `No token was issued. No such state: ${unknown.join(", ")}. Create the state first, or check the ID.`,
+    });
+  }
+  let issued: Awaited<ReturnType<typeof createToken>>;
+  try {
+    issued = await createToken(db, {
+      name: f.name ?? "",
+      scope: f.scope === "read" ? "read" : "write",
+      stateIds: stateIds.length ? stateIds : null,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 400) {
+      return settingsPage(c, { kind: "error", text: `No token was issued. ${err.message}` });
+    }
+    throw err;
+  }
+  const { token, secret } = issued;
   return settingsPage(c, {
     kind: "ok",
     text: `Token "${token.name}" was issued. Copy it now; it will not be shown again.`,

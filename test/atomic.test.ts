@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { atomic, type DB, type Write } from "../src/db";
 import { journalEntries, sectionRevisions, sections, states } from "../src/db/schema";
 import { isNotNullViolation, isUniqueViolation } from "../src/lib/errors";
-import { createState, updateState } from "../src/store";
+import { appendJournal, createState, updateState } from "../src/store";
 import { setup } from "./helpers";
 
 // A failure in the middle of a write must leave nothing behind. A SQLite trigger makes one statement fail.
@@ -113,21 +113,87 @@ describe("atomic writes (Node / better-sqlite3)", () => {
     ]);
   });
 
-  it("applies a concurrent status change on top of the other, recording both", async () => {
+  it("applies a concurrent status change on top of the other, and returns what each one wrote", async () => {
     const { db } = await setup();
     await createState(db, { id: "s", title: "S" }, "me");
 
+    // Both read active; waiting is written first, so completed is applied again on top of it.
     const [a, b] = await Promise.all([
       updateState(db, "s", { status: "waiting" }, "me"),
       updateState(db, "s", { status: "completed", statusNote: "Done" }, "me"),
     ]);
-    const [first, second] = [a, b].sort((x, y) => (x.previous.status === "active" ? -1 : y.previous.status === "active" ? 1 : 0));
-    expect(first?.previous.status).toBe("active");
-    expect(second?.previous.status).toBe(first?.state.status);
+    expect([a.previous.status, a.state.status]).toEqual(["active", "waiting"]);
+    expect([b.previous.status, b.state.status, b.state.statusNote]).toEqual(["waiting", "completed", "Done"]);
     expect((await db.select().from(journalEntries)).map((e) => e.body)).toEqual([
-      `Status changed from **active** to **${first?.state.status}**.${first?.state.statusNote ? "\n\nDone" : ""}`,
-      `Status changed from **${first?.state.status}** to **${second?.state.status}**.${second?.state.statusNote ? "\n\nDone" : ""}`,
+      "Status changed from **active** to **waiting**.",
+      "Status changed from **waiting** to **completed**.\n\nDone",
     ]);
+  });
+
+  it("compares the note it read, when the state already has one", async () => {
+    const { db } = await setup();
+    await createState(db, { id: "s", title: "S", status: "waiting", statusNote: "Q1" }, "me");
+
+    const [a, b] = await Promise.all([
+      updateState(db, "s", { statusNote: "Q2" }, "me"),
+      updateState(db, "s", { statusNote: "Q3" }, "me"),
+    ]);
+    expect([a.previous.statusNote, a.state.statusNote]).toEqual(["Q1", "Q2"]);
+    expect([b.previous.statusNote, b.state.statusNote]).toEqual(["Q2", "Q3"]);
+    expect((await db.select().from(journalEntries)).map((e) => e.body)).toEqual([
+      "Status note updated (status: **waiting**).\n\nQ2",
+      "Status note updated (status: **waiting**).\n\nQ3",
+    ]);
+  });
+
+  it("keeps a concurrent status change when only the title changes", async () => {
+    const { db } = await setup();
+    await createState(db, { id: "s", title: "S" }, "me");
+
+    const [renamed] = await Promise.all([
+      updateState(db, "s", { title: "T", status: "active" }, "me"),
+      updateState(db, "s", { status: "waiting" }, "me"),
+    ]);
+    expect(renamed.previous.status).toBe(renamed.state.status); // No change of its own to notify.
+    const [s] = await db.select().from(states);
+    expect([s?.title, s?.status]).toEqual(["T", "waiting"]);
+  });
+
+  it("takes the next seq when a journal append takes it first", async () => {
+    const { db } = await setup();
+    await createState(db, { id: "s", title: "S" }, "me");
+
+    await Promise.all([updateState(db, "s", { status: "waiting" }, "me"), appendJournal(db, "s", "me", "note", "n")]);
+    const entries = await db.select().from(journalEntries);
+    expect(entries.map((e) => [e.seq, e.kind]).sort()).toEqual([
+      [1, expect.any(String)],
+      [2, expect.any(String)],
+    ]);
+    expect(entries.map((e) => e.kind).sort()).toEqual(["note", "status"]);
+  });
+
+  it("gives up with busy when every attempt loses", async () => {
+    const { db, call, tokenFor } = await setup();
+    const t = await tokenFor("orchestrator");
+    await call(t, "POST", "/api/states", { id: "s", title: "S" });
+    // Every status entry fails as if the status changed after it was read.
+    await failWhen(
+      db,
+      `CREATE TRIGGER lose BEFORE INSERT ON journal_entries WHEN NEW.kind = 'status' BEGIN SELECT RAISE(ABORT, 'NOT NULL constraint failed: journal_entries.seq'); END`,
+    );
+
+    const res = await call(t, "PATCH", "/api/states/s", { status: "waiting" });
+    expect(res.status).toBe(503);
+    expect((await res.json()).error.code).toBe("busy");
+    expect((await db.select().from(states))[0]?.status).toBe("active");
+  });
+
+  // The API checks the input before the store; the web form goes straight to it.
+  it("reports a missing state before checking the patch", async () => {
+    const { db } = await setup();
+    await expect(updateState(db, "nope", { status: "bogus" as never, title: " " }, "me")).rejects.toMatchObject({
+      code: "not_found",
+    });
   });
 
   it("still reports a concurrent section write as a version conflict", async () => {

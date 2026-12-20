@@ -15,8 +15,10 @@ export const notFound = (what: string) => new ApiError(404, "not_found", `${what
 export const badRequest = (message: string, details?: Record<string, unknown>) =>
   new ApiError(400, "bad_request", message, details);
 
-// Only UNIQUE / PRIMARY KEY violations. D1 puts "SQLITE_CONSTRAINT" in the message of every constraint error
-// (FOREIGN KEY, NOT NULL, triggers too), so matching that would report them as conflicts.
+// These match the constraint's own wording. D1 puts "SQLITE_CONSTRAINT" in the message of every constraint error
+// (UNIQUE, FOREIGN KEY, NOT NULL, triggers too), so matching that would report any of them as a conflict.
+
+/** Only UNIQUE / PRIMARY KEY violations. */
 export function isUniqueViolation(err: unknown): boolean {
   return causeMatches(err, /UNIQUE constraint failed/i);
 }

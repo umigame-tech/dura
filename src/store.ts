@@ -111,19 +111,22 @@ async function uniqueSlug(db: DB, base: string): Promise<string> {
   }
 }
 
+/** How many times a write retries when a concurrent writer took the journal seq (or changed what it read) first. */
+const WRITE_ATTEMPTS = 20;
+
 export async function updateState(
   db: DB,
   id: string,
   patch: { title?: string; status?: StateStatus; statusNote?: string | null },
   actor: string,
 ): Promise<{ state: State; previous: State }> {
-  if (patch.title !== undefined && !patch.title.trim()) throw badRequest("title must not be empty.");
-  if (patch.status !== undefined) assertStatus(patch.status);
   const title = patch.title?.trim();
   const statusNote = patch.statusNote === undefined ? undefined : patch.statusNote || null;
 
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const previous = await getState(db, id);
+  for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+    const previous = await getState(db, id); // A missing state is a 404 before the patch is checked.
+    if (title === "") throw badRequest("title must not be empty.");
+    if (patch.status !== undefined) assertStatus(patch.status);
     const status = patch.status ?? previous.status;
     const note = statusNote === undefined ? previous.statusNote : statusNote;
     const ts = nowIso();
@@ -133,7 +136,7 @@ export async function updateState(
     if (status === previous.status && note === previous.statusNote) {
       // The status and its note stay as they are, so they are not written: a concurrent change to them is kept.
       await db.update(states).set(values).where(eq(states.id, id));
-      return { state: await getState(db, id), previous };
+      return { state: { ...previous, ...values }, previous };
     }
 
     // The change and its status entry are written together, and only if the status and note are still what was read.
@@ -161,7 +164,8 @@ export async function updateState(
           ),
         db.update(states).set(values).where(eq(states.id, id)),
       ]);
-      return { state: await getState(db, id), previous };
+      // Built from what this call wrote, not read again: a later concurrent change is not reported (and notified) as this one.
+      return { state: { ...previous, ...values }, previous };
     } catch (err) {
       // Another writer took this seq, or changed the status or note after it was read.
       if (!isUniqueViolation(err) && !isNotNullViolation(err, "journal_entries.seq")) throw err;
@@ -559,7 +563,7 @@ export async function appendJournal(
   }
   if (!body.trim()) throw badRequest("body must not be empty.");
   await getState(db, stateId);
-  for (let attempt = 0; attempt < 20; attempt++) {
+  for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     const seq = (await lastJournalSeq(db, stateId)) + 1;
     const entry = { stateId, seq, actor, kind, body, createdAt: nowIso() };
     try {

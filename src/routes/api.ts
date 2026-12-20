@@ -42,7 +42,8 @@ import {
 
 export const api = new Hono<AppEnv>();
 
-const wantsMarkdown = (c: Context<AppEnv>) =>
+/** Markdown (or plain text) was asked for: by Accept, or by ?format=md. Errors follow the same choice (src/app.ts). */
+export const wantsMarkdown = (c: Context<AppEnv>) =>
   /text\/(markdown|plain)/.test(c.req.header("Accept") ?? "") || c.req.query("format") === "md";
 
 const markdown = (c: Context<AppEnv>, body: string, status: 200 | 201 = 200) =>

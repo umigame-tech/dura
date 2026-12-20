@@ -477,11 +477,18 @@ ui.post("/s/:id/questions/:questionId/answer", async (c) => {
   const questionId = c.req.param("questionId");
   const f = await form(c);
   const question = await getQuestion(deps.db, id, questionId);
-  // A reply sent twice (a double tap on a slow connection) shows the recorded reply rather than an error.
-  if (question.answerSeq !== null) return c.redirect(`${stateUrl(id)}#j${question.answerSeq}`);
-  const { state, previous, entry } = await answerQuestion(deps.db, id, questionId, replyAnswers(question, f), HUMAN_ACTOR);
-  notifyStatusChange(deps, state, previous, HUMAN_ACTOR, publicOrigin(c));
-  return c.redirect(`${stateUrl(id)}#j${entry.seq}`);
+  // A reply sent twice (a double tap on a slow connection, even with both in flight at once) shows the recorded reply
+  // rather than an error.
+  const recorded = (seq: unknown) => c.redirect(`${stateUrl(id)}#j${seq}`);
+  if (question.answerSeq !== null) return recorded(question.answerSeq);
+  try {
+    const { state, previous, entry } = await answerQuestion(deps.db, id, questionId, replyAnswers(question, f), HUMAN_ACTOR);
+    notifyStatusChange(deps, state, previous, HUMAN_ACTOR, publicOrigin(c));
+    return recorded(entry.seq);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "already_answered") return recorded(err.details.answerSeq);
+    throw err;
+  }
 });
 
 ui.post("/s/:id/journal", async (c) => {

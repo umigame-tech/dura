@@ -665,6 +665,13 @@ describe("web UI", () => {
     const again = await post(action, { a0: "0", a1: "0" });
     expect(again.headers.get("Location")).toBe(`/s/x#j${answered.answerSeq}`);
     expect((await getQuestion(db, "x", question!.id)).answers).toEqual(answered.answers);
+
+    // Two replies in flight at once: one is recorded, and both show it.
+    const { question: next } = await updateState(db, "x", { status: "waiting", statusNote: "Again.", questions: items }, "agent");
+    const nextAction = `/s/x/questions/${next!.id}/answer`;
+    const both = await Promise.all([post(nextAction, { a0: "0", a1: "0" }), post(nextAction, { a0: "1", a1: "0" })]);
+    const nextSeq = (await getQuestion(db, "x", next!.id)).answerSeq;
+    expect(both.map((r) => r.headers.get("Location"))).toEqual([`/s/x#j${nextSeq}`, `/s/x#j${nextSeq}`]);
   });
 
   it("asks for the human's own words when the status note is the question", async () => {

@@ -205,9 +205,11 @@ describe("web UI", () => {
     expect(js).toContain('document.querySelector("[data-nav-toggle]")');
     // app.js marks the menu as working only once its handlers are attached.
     expect(js.indexOf("window.duraNavReady = true")).toBeGreaterThan(js.indexOf('addEventListener("keydown"'));
-    // On a narrow screen the toggle stays above the open overlay, so Shift+Tab never focuses a hidden control.
+    // On a narrow screen the toggle stays above the overlay and the page does not scroll under it,
+    // so Shift+Tab never focuses a hidden control.
     const css = await (await app.request("/static/app.css")).text();
-    expect(css).toContain("html.js body.nav-open header.top .nav-toggle { position: relative; z-index: 30; }");
+    expect(css).toContain("html.js header.top .nav-toggle { position: relative; z-index: 30; }");
+    expect(css).toContain("html.js body.nav-open { overflow: hidden; }");
   });
 
   it("falls back to the menu without JS when app.js has not set it up by the load event", () => {

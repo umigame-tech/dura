@@ -7,6 +7,8 @@ import { ASSET_VERSION } from "../routes/assets";
 // The only inline script. The Content-Security-Policy (src/app.ts) allows it by this hash; the tests check that it matches.
 // If app.js has not set up the menu by the load event (it failed to load or threw), it drops the "js" class again,
 // so the menu falls back to the layout without JS instead of staying hidden with a toggle that does nothing.
+// A request for app.js that stalls without failing delays the load event, and with it this fallback (as before this
+// check existed); a timer would cover it, but would also drop the class on a slow but working connection.
 export const INLINE_SCRIPT =
   'document.documentElement.classList.add("js");addEventListener("load",function(){if(!window.duraNavReady)document.documentElement.classList.remove("js")})';
 export const INLINE_SCRIPT_SHA256 = "zyIqZOiXAZstNNotXrjj5fEwQkIREbMY+ulQYaCzbLg=";

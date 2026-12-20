@@ -497,6 +497,27 @@ describe("web UI", () => {
     });
     expect(post.status).toBe(302);
     expect(post.headers.get("Location")).toBe("/login");
+
+    // fetch() from app.js (Preview, passkeys, push) would follow a redirect and take the login page for its answer.
+    for (const [path, type, body] of [
+      ["/preview", "text/plain", "# a"],
+      ["/push/subscribe", "application/json", "{}"],
+    ] as const) {
+      const res = await app.request(path, { method: "POST", headers: { Origin: ORIGIN, "Content-Type": type }, body });
+      expect(res.status, path).toBe(401);
+      expect((await res.json()).error, path).toEqual({ code: "unauthorized", message: "Please log in again." });
+    }
+  });
+
+  it("shows the server's error in app.js instead of the response", async () => {
+    const { app } = await setup();
+    const js = await (await app.request("/static/app.js")).text();
+    expect(js).toContain('if (!res.ok) throw await requestError(res);\n      const target');
+    const source = /async function requestError[\s\S]*?\n}\n/.exec(js)![0];
+    const requestError = new Function(`${source}; return requestError;`)() as (res: Response) => Promise<Error>;
+    const unauthorized = Response.json({ error: { code: "unauthorized", message: "Please log in again." } }, { status: 401 });
+    expect((await requestError(unauthorized)).message).toBe("Please log in again.");
+    expect((await requestError(new Response("<html>", { status: 502 }))).message).toBe("Request failed (502)");
   });
 
   it("shows a page for unknown URLs, rejected posts and server errors", async () => {

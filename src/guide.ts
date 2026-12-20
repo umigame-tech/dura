@@ -220,8 +220,9 @@ and version before retrying. The CLI prints a next-step hint when a request fail
 \`403 forbidden\` means it lacks permission for the operation or state.
 
 REST error responses are JSON: \`{"error": {"code": "...", "message": "..."}}\`. The message says what to do next.
-When Markdown is asked for (\`Accept: text/markdown\` or \`text/plain\`, or \`?format=md\`), errors are one line of text instead:
-\`Error (<code>): <message>\`.
+When Markdown is asked for (\`Accept: text/markdown\` or \`text/plain\`, or \`?format=md\`), errors are text instead:
+the line \`Error (<code>): <message>\`, then one \`<key>: <JSON value>\` line for each extra field of the JSON form
+(such as \`currentVersion: 7\` on \`version_conflict\`).
 
 ## Suggested loop
 

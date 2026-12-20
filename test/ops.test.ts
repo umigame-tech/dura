@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { run, type Io } from "../cli/src/cli";
 import { guideMarkdown } from "../src/guide";
 import { declaredOnly, honoPath } from "../src/ops/http";
-import { WRITTEN_OPERATIONS } from "../src/ops/messages";
+import { markdownError, parseMarkdownError, WRITTEN_OPERATIONS } from "../src/ops/messages";
 import { argOf, cliCommands, flagOf, mcpTools, OPERATIONS, operations } from "../src/ops/spec";
 import { api } from "../src/routes/api";
 import { setup } from "./helpers";
@@ -194,5 +194,41 @@ describe("one spec for the API, the CLI and MCP", () => {
 
   it("keeps the shared files free of imports, so the CLI bundle does not pull in server code", () => {
     for (const file of ["src/ops/spec.ts", "src/ops/messages.ts"]) expect(read(file), file).not.toMatch(/^\s*import\s/m);
+  });
+});
+
+describe("Markdown errors", () => {
+  it("keeps the details and reads them back", () => {
+    const text = markdownError("version_conflict", "You sent version 1.", { currentVersion: 2, sentVersion: 1 });
+    expect(text).toBe("Error (version_conflict): You sent version 1.\ncurrentVersion: 2\nsentVersion: 1\n");
+    expect(parseMarkdownError(text)).toEqual({ code: "version_conflict", message: "You sent version 1.", currentVersion: 2 });
+  });
+
+  it("keeps the message on one line, so a line in it cannot pass for a detail", () => {
+    const text = markdownError("bad_request", "first\r\n currentVersion: 9\nlast");
+    expect(text).toBe("Error (bad_request): first currentVersion: 9 last\n");
+    expect(parseMarkdownError(text)).toEqual({ code: "bad_request", message: "first currentVersion: 9 last" });
+  });
+
+  it("reads the form without details, and nothing else", () => {
+    expect(parseMarkdownError("Error (not_found): State \"x\" was not found.\n")).toEqual({
+      code: "not_found",
+      message: 'State "x" was not found.',
+    });
+    expect(parseMarkdownError("<html>Bad gateway</html>")).toBeUndefined();
+  });
+
+  it("gives the CLI's hint the current version", async () => {
+    let stderr = "";
+    const io: Io = {
+      env: { DURA_URL: "http://localhost", DURA_TOKEN: "t", DURA_STATE: "s" },
+      fetch: async () => new Response(markdownError("version_conflict", "Stale.", { currentVersion: 5, sentVersion: 1 }), { status: 409 }),
+      readStdin: async () => "",
+      readFile: async () => "",
+      stdout: () => {},
+      stderr: (t) => (stderr += t),
+    };
+    expect(await run(["section", "replace", "tasks", "--version", "1", "--old", "a", "--new", "b"], io)).toBe(1);
+    expect(stderr).toContain("--version 5");
   });
 });

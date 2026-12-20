@@ -268,7 +268,7 @@ dura は `POST $DURA_URL/mcp` で MCP サーバー（Streamable HTTP）を提供
 
 ## エラーへの対処
 
-エラーは `{"error": {"code": "...", "message": "..."}}` で返り、message に次の行動が書いてあります。Markdown を求めたリクエスト（`Accept: text/markdown` か `text/plain`、または `?format=md`）では、JSON ではなく `Error (<code>): <message>` の 1 行のテキストで返ります。
+エラーは `{"error": {"code": "...", "message": "..."}}` で返り、message に次の行動が書いてあります。Markdown を求めたリクエスト（`Accept: text/markdown` か `text/plain`、または `?format=md`）では、JSON ではなく `Error (<code>): <message>` の 1 行と、ほかの項目を 1 行ずつ `<key>: <JSON の値>` で並べたテキストで返ります（例: `version_conflict` の `currentVersion: 7`）。
 
 - `409 version_conflict`: 読んだ後に誰かが更新した。読み直し、最新の内容に変更を適用し直して、新しい version で再送する。
 - `422 old_not_found` / `old_not_unique`: 読み直して、置換したい文字列を正確に、一意になるだけの前後を含めてコピーする。

@@ -3,7 +3,7 @@ import { version as VERSION } from "../package.json";
 import { publicOrigin, resolveActor } from "./auth";
 import type { AppEnv } from "./env";
 import { ApiError } from "./lib/errors";
-import { versionFromEtag, writtenMessage } from "./ops/messages";
+import { parseMarkdownError, versionFromEtag, writtenMessage } from "./ops/messages";
 import { argOf, fillPath, hasType, ifMatchHeader, isSummaryOperation, jsonBody, mcpTools, operations, queryString, RESUME, typeName, type Operation, type OperationId, type Param } from "./ops/spec";
 
 /**
@@ -59,11 +59,8 @@ async function ok(res: Response, args: Json, target: "section" | "summary" = "se
     const json = JSON.parse(text) as { error?: { code: string; message: string; currentVersion?: number } };
     if (json.error) ({ code, message, currentVersion } = json.error);
   } catch {
-    const md = /^Error \(([a-z_]+)\): ([\s\S]*)$/.exec(text.trim());
-    if (md) {
-      code = md[1]!;
-      message = md[2]!;
-    }
+    const md = parseMarkdownError(text);
+    if (md) ({ code, message, currentVersion } = md);
   }
   const next = target === "summary" ? summaryHint(code, args, currentVersion) : hint(code, args, currentVersion);
   throw new ToolError(`${code} (HTTP ${res.status}): ${message}${next ? `\nNext: ${next}` : ""}`);

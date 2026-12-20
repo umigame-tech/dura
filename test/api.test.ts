@@ -78,7 +78,8 @@ describe("sections", () => {
     expect(error.message).toContain("If-Match: 2");
 
     const md = await call(t, "PUT", "/api/states/s/sections/plan", { content: "stale" }, { "If-Match": "1", Accept: "text/markdown" });
-    expect(await md.text()).toMatch(/^Error \(version_conflict\)/);
+    // The details stay, one `<key>: <JSON value>` line each after the error line.
+    expect(await md.text()).toMatch(/^Error \(version_conflict\): You sent version 1[^\n]*\ncurrentVersion: 2\nsentVersion: 1\n$/);
   });
 
   it("lets exactly one of two concurrent writers win", async () => {

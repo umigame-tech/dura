@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { journalEntries, passkeys, pushSubscriptions, states, webhooks } from "../src/db/schema";
+import { images as imagesTable, journalEntries, passkeys, pushSubscriptions, states, webhooks } from "../src/db/schema";
+import { memoryImageStore, uploadImage } from "../src/images";
 import type { Deps } from "../src/env";
 import { ASSET_VERSION, contentVersion, ICON } from "../src/routes/assets";
 import { IMAGE_MAX_BYTES } from "../src/ops/spec";
@@ -734,7 +735,8 @@ describe("web UI", () => {
   });
 
   it("lists a state's images and lets the human delete one", async () => {
-    const { app, get, post, tokenFor, call } = await loggedIn();
+    const store = memoryImageStore();
+    const { app, get, post, tokenFor, call } = await loggedIn({ images: store });
     const token = await tokenFor("agent");
     await call(token, "POST", "/api/states", { id: "x", title: "X" });
     expect(await (await get("/s/x")).text()).toContain('href="/s/x/images"');
@@ -761,11 +763,12 @@ describe("web UI", () => {
 
     const res = await post(`/s/x/images/${first.id}/delete`, {});
     expect(res.status).toBe(302);
-    expect(res.headers.get("Location")).toBe(`/s/x/images?deleted=${first.id}`);
+    expect(res.headers.get("Location")).toBe("/s/x/images?deleted=1");
     expect((await call(token, "GET", first.url)).status).toBe(404);
+    expect(await store.get(`x/${first.id}`)).toBeNull();
     expect((await call(token, "GET", second.url)).status).toBe(200);
     const after = await (await get(res.headers.get("Location")!)).text();
-    expect(after).toContain(`Deleted image ${first.id}.`);
+    expect(after).toContain("Deleted the image.");
     expect(after).not.toContain(`<img src="${first.url}"`);
     // Deleting it again, or an image of a state that does not exist, shows the error page.
     expect((await post(`/s/x/images/${first.id}/delete`, {})).status).toBe(404);
@@ -778,6 +781,32 @@ describe("web UI", () => {
     });
     expect(asAgent.status).toBe(401);
     expect((await call(token, "GET", second.url)).status).toBe(200);
+  });
+
+  it("tells the human when a deleted image's bytes stay behind, and hides deleting without image storage", async () => {
+    const store = memoryImageStore();
+    const { db, get, post } = await loggedIn({ images: { ...store, delete: () => Promise.reject(new Error("R2 is down")) } });
+    await post("/states", { title: "X", id: "x" });
+    const image = await uploadImage(db, store, "x", Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]), "agent");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await post(`/s/x/images/${image.id}/delete`, {});
+    expect(res.headers.get("Location")).toBe("/s/x/images?deleted=bytes-left");
+    expect(error).toHaveBeenCalledOnce();
+    expect(String(error.mock.calls[0]![0])).toContain(`x/${image.id}`);
+    error.mockRestore();
+    const page = await (await get(res.headers.get("Location")!)).text();
+    expect(page).toContain("its stored bytes could not be removed");
+    expect(page).not.toContain(image.id);
+    // Anything else in ?deleted= says nothing.
+    expect(await (await get("/s/x/images?deleted=someone-else")).text()).not.toContain("Deleted");
+
+    const bare = await loggedIn({ images: undefined });
+    await bare.post("/states", { title: "Y", id: "y" });
+    await bare.db.insert(imagesTable).values({ stateId: "y", id: "old", contentType: "image/png", size: 1, createdBy: "agent" });
+    const list = await (await bare.get("/s/y/images")).text();
+    expect(list).toContain("This server has no image storage");
+    expect(list).not.toContain("Delete this image");
+    expect((await bare.post("/s/y/images/old/delete", {})).status).toBe(501);
   });
 
   it("shows the server's error in app.js instead of the response", async () => {

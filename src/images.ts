@@ -142,9 +142,9 @@ export async function listImages(db: DB, stateId: string): Promise<Image[]> {
 
 /**
  * Deletes an image for good. Only the human does this, from the web UI, for an image uploaded by mistake:
- * Markdown that still shows it then shows a broken image.
+ * Markdown that still shows it then shows a broken image. Resolves to whether the stored bytes were removed too.
  */
-export async function deleteImage(db: DB, store: ImageStore | undefined, stateId: string, imageId: string): Promise<void> {
+export async function deleteImage(db: DB, store: ImageStore | undefined, stateId: string, imageId: string): Promise<{ bytesRemoved: boolean }> {
   const blobs = requireStore(store);
   const [image] = await db
     .delete(images)
@@ -154,7 +154,13 @@ export async function deleteImage(db: DB, store: ImageStore | undefined, stateId
     await getState(db, stateId);
     throw imageNotFound(stateId, imageId);
   }
-  // The row first: bytes left behind by a failed delete are unreachable and harmless, while a row without bytes
-  // would list an image that cannot be shown.
-  await blobs.delete(imageKey(stateId, imageId)).catch((e: unknown) => console.error("Could not remove the bytes of a deleted image", e));
+  // The row first: a row without bytes would list an image that cannot be shown. Bytes left behind by a failed
+  // delete can no longer be reached through dura, but the human is told, since they may have wanted them gone.
+  try {
+    await blobs.delete(imageKey(stateId, imageId));
+    return { bytesRemoved: true };
+  } catch (e) {
+    console.error(`Could not remove the stored bytes of deleted image ${imageKey(stateId, imageId)}`, e);
+    return { bytesRemoved: false };
+  }
 }

@@ -387,7 +387,7 @@ const formatSize = (bytes: number) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 ui.get("/s/:id/images", async (c) => {
-  const { db } = c.get("deps");
+  const { db, images } = c.get("deps");
   const id = c.req.param("id");
   const state = await getState(db, id);
   const rows = await listImages(db, id);
@@ -400,7 +400,19 @@ ui.get("/s/:id/images", async (c) => {
         <a href={stateUrl(id)}>← {state.title}</a>
       </p>
       <h1>Images</h1>
-      {deleted && <Flash kind="ok">Deleted image {deleted}.</Flash>}
+      {deleted === "1" && <Flash kind="ok">Deleted the image.</Flash>}
+      {deleted === "bytes-left" && (
+        <Flash kind="error">
+          Deleted the image from the list, but its stored bytes could not be removed. The server log names the file or R2
+          object to remove by hand.
+        </Flash>
+      )}
+      {!images && (
+        <Flash kind="error">
+          This server has no image storage, so images cannot be shown or deleted. Workers need an R2 bucket bound as IMAGES (see
+          the README).
+        </Flash>
+      )}
       <p class="muted">
         Images uploaded to this state, newest first. Copy an image's Markdown to show it elsewhere in the state. Images are
         never deleted automatically; delete one only if it was uploaded by mistake.
@@ -417,15 +429,20 @@ ui.get("/s/:id/images", async (c) => {
                 {image.id} · {image.contentType} · {formatSize(image.size)} · {image.createdBy} · <Time iso={image.createdAt} />
               </div>
               <code class="secret">{imageMarkdown(image)}</code>
-              <details>
-                <summary class="muted">Delete…</summary>
-                <form method="post" action={`/s/${encodeURIComponent(id)}/images/${encodeURIComponent(image.id)}/delete`}>
-                  <p>Sections, journal entries and earlier versions that show this image will show a broken image. This cannot be undone.</p>
-                  <button class="danger" type="submit">
-                    Delete this image
-                  </button>
-                </form>
-              </details>
+              {images && (
+                <details>
+                  <summary class="muted">Delete…</summary>
+                  <form method="post" action={`/s/${encodeURIComponent(id)}/images/${encodeURIComponent(image.id)}/delete`}>
+                    <p>
+                      Sections, journal entries and earlier versions that show this image will show a broken image. Browsers that
+                      have already shown it may keep showing it from their cache. This cannot be undone.
+                    </p>
+                    <button class="danger" type="submit">
+                      Delete this image
+                    </button>
+                  </form>
+                </details>
+              )}
             </div>
           </li>
         ))}
@@ -437,8 +454,8 @@ ui.get("/s/:id/images", async (c) => {
 ui.post("/s/:id/images/:imageId/delete", async (c) => {
   const { db, images } = c.get("deps");
   const { id, imageId } = c.req.param();
-  await deleteImage(db, images, id, imageId);
-  return c.redirect(`/s/${encodeURIComponent(id)}/images?deleted=${encodeURIComponent(imageId)}`);
+  const { bytesRemoved } = await deleteImage(db, images, id, imageId);
+  return c.redirect(`/s/${encodeURIComponent(id)}/images?deleted=${bytesRemoved ? "1" : "bytes-left"}`);
 });
 
 // ---------------------------------------------------------------------------

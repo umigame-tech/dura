@@ -17,7 +17,28 @@ export type Notification = {
   status: StateStatus;
   previousStatus: StateStatus;
   actor: string;
+  /** Set on the sample sent by the settings' Test buttons; no state changed. */
+  test?: true;
 };
+
+/** The request never got a response (DNS, TLS, refused connection...), as opposed to a failure on our side. */
+export class UnreachableError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "UnreachableError";
+  }
+}
+
+/** fetch whose network failures are UnreachableError, so callers can tell them from other errors. */
+export function reachFetch(fetchImpl: typeof fetch): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    try {
+      return await fetchImpl(input, init);
+    } catch (err) {
+      throw new UnreachableError(err);
+    }
+  }) as typeof fetch;
+}
 
 export function buildNotification(state: State, previousStatus: StateStatus, actor: string, origin: string): Notification {
   const verb = state.status === "completed" ? "Completed" : "Waiting for you";
@@ -61,8 +82,11 @@ export function webhookRequest(kind: WebhookKind, url: string, n: Notification):
       return json({ text: `*${n.title}*\n${n.body}\n<${n.url}|Open in dura>` });
     case "discord":
       return json({ content: `**${n.title}**\n${n.body}\n${n.url}`.slice(0, 2000) });
-    default:
-      return json({ event: "state.status_changed", ...n });
+    default: {
+      // A test is not a status change of the sample state, so it carries its own event name.
+      const { test, ...rest } = n;
+      return json({ event: test ? "test" : "state.status_changed", ...rest });
+    }
   }
 }
 
@@ -77,15 +101,15 @@ function encodeHeader(s: string): string {
 /**
  * Send one push and return the push service's HTTP status.
  * A subscription the service reports as gone (404 / 410) is removed.
+ * A network failure throws UnreachableError; other errors (such as a malformed subscription key) are thrown as they are.
+ * Other failed statuses are left to the caller to report.
  */
 export async function pushTo(deps: Deps, sub: PushTarget, n: Notification, keys?: VapidKeys): Promise<number> {
   const { db } = deps;
   const subject = deps.config.vapidSubject || new URL(n.url).origin;
-  const status = await sendPush(sub, n, keys ?? (await getVapidKeys(db)), subject, deps.fetch ?? fetch);
+  const status = await sendPush(sub, n, keys ?? (await getVapidKeys(db)), subject, reachFetch(deps.fetch ?? fetch));
   if (status === 404 || status === 410) {
     await db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, sub.endpoint));
-  } else if (status >= 400) {
-    console.warn(`dura: push to ${new URL(sub.endpoint).host} failed with HTTP ${status}`);
   }
   return status;
 }
@@ -101,7 +125,7 @@ export function testNotification(origin: string, actor: string): Notification {
     updatedAt: nowIso(),
   };
   // Tapping it opens the settings, where the Test button was pressed; the sample state does not exist.
-  return { ...buildNotification(sample, "active", actor, origin), url: `${origin}/settings` };
+  return { ...buildNotification(sample, "active", actor, origin), url: `${origin}/settings`, test: true };
 }
 
 /** Fan out to every push subscription and webhook. Never throws; failures are logged. */
@@ -113,7 +137,15 @@ export async function deliver(deps: Deps, n: Notification): Promise<void> {
   const subs = await db.select().from(pushSubscriptions);
   if (subs.length > 0) {
     const keys = await getVapidKeys(db);
-    for (const sub of subs) jobs.push(pushTo(deps, sub, n, keys));
+    for (const sub of subs) {
+      jobs.push(
+        pushTo(deps, sub, n, keys).then((status) => {
+          if (status >= 400 && status !== 404 && status !== 410) {
+            console.warn(`dura: push to ${new URL(sub.endpoint).host} failed with HTTP ${status}`);
+          }
+        }),
+      );
+    }
   }
 
   for (const hook of await db.select().from(webhooks)) {

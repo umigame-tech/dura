@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { journalEntries, passkeys, pushSubscriptions, states } from "../src/db/schema";
+import { journalEntries, passkeys, pushSubscriptions, states, webhooks } from "../src/db/schema";
 import type { Deps } from "../src/env";
 import { ASSET_VERSION, contentVersion, ICON } from "../src/routes/assets";
 import { INLINE_SCRIPT, INLINE_SCRIPT_SHA256 } from "../src/ui/layout";
@@ -330,6 +330,76 @@ describe("web UI", () => {
     expect(subs.map((s) => s.endpoint)).toEqual(["https://push.example.com/live"]);
 
     expect((await post("/settings/push/test", { endpoint: "https://push.example.com/unknown" })).headers.get("Location")).toBe("/settings");
+  });
+
+  it("reports a failed test push without logging it twice", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const fakeFetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("down")) throw new TypeError("fetch failed");
+        return new Response(null, { status: 500 });
+      }) as typeof fetch;
+      const { db, post } = await loggedIn({ fetch: fakeFetch });
+      const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])) as CryptoKeyPair;
+      const keys = {
+        p256dh: base64urlEncode((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer),
+        auth: base64urlEncode(crypto.getRandomValues(new Uint8Array(16))),
+      };
+      await db.insert(pushSubscriptions).values([
+        { endpoint: "https://push.example.com/error", ...keys },
+        { endpoint: "https://down.example.com/x", ...keys },
+        { endpoint: "https://push.example.com/bad-key", p256dh: "not-a-key", auth: keys.auth },
+      ]);
+
+      const error = await (await post("/settings/push/test", { endpoint: "https://push.example.com/error" })).text();
+      expect(error).toContain("push.example.com responded with HTTP 500.");
+
+      const down = await (await post("/settings/push/test", { endpoint: "https://down.example.com/x" })).text();
+      expect(down).toContain("Could not reach down.example.com: fetch failed");
+
+      // A key that cannot be used fails before anything is sent, so it is not reported as unreachable.
+      const bad = await (await post("/settings/push/test", { endpoint: "https://push.example.com/bad-key" })).text();
+      expect(bad).toContain("Could not send a test to push.example.com:");
+      expect(bad).not.toContain("Could not reach");
+
+      // The page shows the failures; nothing is logged on top of it.
+      expect(warn).not.toHaveBeenCalled();
+      // A failed test does not remove the subscription.
+      expect(await db.select().from(pushSubscriptions)).toHaveLength(3);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("sends a test to one webhook", async () => {
+    const requests: Request[] = [];
+    const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      requests.push(req);
+      if (req.url.includes("down")) throw new TypeError("fetch failed");
+      return new Response(null, { status: req.url.includes("broken") ? 502 : 200 });
+    }) as typeof fetch;
+    const { db, post } = await loggedIn({ fetch: fakeFetch });
+    await db.insert(webhooks).values([
+      { id: "ok", name: "phone", kind: "json", url: "https://hooks.example/ok" },
+      { id: "broken", name: "team", kind: "slack", url: "https://hooks.example/broken" },
+      { id: "down", name: "pager", kind: "ntfy", url: "https://down.example/x" },
+    ]);
+
+    const ok = await (await post("/settings/webhooks/ok/test", {})).text();
+    expect(ok).toContain("Sent a test to &quot;phone&quot;.");
+    const body = (await requests[0]!.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({ event: "test", url: `${ORIGIN}/settings`, actor: "human" });
+    expect(body).not.toHaveProperty("test");
+
+    const broken = await (await post("/settings/webhooks/broken/test", {})).text();
+    expect(broken).toContain("&quot;team&quot; responded with HTTP 502.");
+
+    const down = await (await post("/settings/webhooks/down/test", {})).text();
+    expect(down).toContain("Could not reach &quot;pager&quot;: fetch failed");
+
+    expect((await post("/settings/webhooks/unknown/test", {})).headers.get("Location")).toBe("/settings");
   });
 
   it("routes the new-section form to the editor", async () => {

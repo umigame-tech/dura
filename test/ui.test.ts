@@ -983,6 +983,82 @@ describe("web UI", () => {
     expect(asAgent.status).toBe(401);
   });
 
+  it("connects a new state to an existing one from the new-state form", async () => {
+    const { get, post, tokenFor, call } = await loggedIn();
+    // With no state yet there is nothing to connect to.
+    expect(await (await get("/")).text()).not.toContain('name="connectTo"');
+    await post("/states", { title: "Phase <1>", id: "p1" });
+
+    const home = await (await get("/")).text();
+    expect(home).toContain('<option value="">Do not connect</option>');
+    expect(home).toContain('<option value="p1" data-title="Phase &lt;1&gt;">Phase &lt;1&gt; (p1)</option>');
+    expect(home).toMatch(/<textarea name="description"[^>]*>The previous state<\/textarea>/);
+    expect(home).toMatch(/<textarea name="otherDescription"[^>]*>The next state<\/textarea>/);
+    // Swapping needs app.js, so without it the button stays hidden (on its row: the button's own display would show it).
+    expect(home).toContain('<div data-connect-swap-row="true" hidden=""><button type="button" class="secondary" data-connect-swap="true">');
+    expect(home).not.toContain("<details class=\"new-connection\" open");
+    // The link from a state's connections page opens the form with that state chosen.
+    const preset = await (await get("/?connect=p1")).text();
+    expect(preset).toContain('<details class="new-connection" open="">');
+    expect(preset).toContain('<option value="p1" selected="" data-title="Phase &lt;1&gt;">');
+    expect(await (await get("/s/p1/connections")).text()).toContain('href="/?connect=p1#new"');
+
+    // "Do not connect" ignores the descriptions.
+    expect((await post("/states", { title: "Alone", connectTo: "", description: " ", otherDescription: "" })).headers.get("Location")).toBe("/s/alone");
+
+    const created = await post("/states", { title: "Phase 2", id: "p2", connectTo: "p1", description: "The previous\r\nphase", otherDescription: "The next phase" });
+    expect(created.headers.get("Location")).toBe("/s/p2");
+    const token = await tokenFor("agent");
+    const fromP1 = (await (await call(token, "GET", "/api/states/p1/connections")).json()) as { connections: { other: { id: string }; description: string; createdBy: string }[] };
+    expect(fromP1.connections).toMatchObject([{ other: { id: "p2" }, description: "The next phase", createdBy: "human" }]);
+    expect(await (await get("/s/p2")).text()).toContain("The previous\nphase");
+
+    // A mistake in the connection is reported before any state is made.
+    for (const fields of [
+      { title: "Bad", id: "bad", connectTo: "nope", description: "a", otherDescription: "b" },
+      { title: "Bad", id: "bad", connectTo: "p1", description: " ", otherDescription: "b" },
+      { title: "Bad", id: "bad", connectTo: "p1", description: "a", otherDescription: "x".repeat(2001) },
+    ]) {
+      expect((await post("/states", fields)).status).toBeGreaterThanOrEqual(400);
+      expect((await get("/s/bad")).status).toBe(404);
+    }
+    // A state made but not connected (the chosen state was deleted meanwhile) is sent to its connections page to retry.
+    const retry = await (await get("/s/p2/connections?done=connect-failed&other=nope#connect")).text();
+    expect(retry).toContain("Created the state, but could not connect it.");
+  });
+
+  it("swaps the new-state form's descriptions and names both states in its labels in app.js", async () => {
+    const { app } = await loggedIn();
+    const js = await (await app.request("/static/app.js")).text();
+    const block = js.slice(js.indexOf("// New-state form:"), js.indexOf("// Reply form:"));
+    type Listener = () => void;
+    const listeners: Record<string, Listener[]> = {};
+    const on = (key: string) => listeners[key]?.forEach((fn) => fn());
+    const listen = (key: string) => (type: string, fn: Listener) => (listeners[`${key}:${type}`] ??= []).push(fn);
+    const labels = [{ dataset: { connectLabel: "new" }, textContent: "" }, { dataset: { connectLabel: "other" }, textContent: "" }];
+    const title = { value: "", addEventListener: listen("title") };
+    const swap = { addEventListener: listen("swap") };
+    const swapRow = { hidden: true };
+    const mine = { value: "The previous state" };
+    const theirs = { value: "The next state" };
+    const options = { none: { value: "", dataset: {} }, p1: { value: "p1", dataset: { title: "Phase 1" } } };
+    const form = {
+      querySelector: (sel: string) => (sel.includes("title") ? title : sel.includes("swap-row") ? swapRow : sel.includes("swap") ? swap : null),
+      querySelectorAll: (sel: string) => (sel.includes("label") ? labels : sel.includes("description") ? [mine, theirs] : []),
+    };
+    const select = { form, selectedOptions: [options.none], addEventListener: listen("select") };
+    new Function("document", block)({ querySelector: () => select });
+    expect(swapRow.hidden).toBe(false);
+    expect(labels.map((l) => l.textContent)).toEqual(["the new state", "the chosen state"]);
+    title.value = " Phase 2 ";
+    on("title:input");
+    select.selectedOptions = [options.p1];
+    on("select:change");
+    expect(labels.map((l) => l.textContent)).toEqual(["“Phase 2”", "“Phase 1”"]);
+    on("swap:click");
+    expect([mine.value, theirs.value]).toEqual(["The next state", "The previous state"]);
+  });
+
   it("tells the human when a deleted image's bytes stay behind, and hides deleting without image storage", async () => {
     const store = memoryImageStore();
     const { db, get, post } = await loggedIn({ images: { ...store, delete: () => Promise.reject(new Error("R2 is down")) } });

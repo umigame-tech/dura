@@ -13,6 +13,7 @@ import {
   type WebhookKind,
 } from "../db/schema";
 import {
+  checkConnectionDescription,
   type Connection,
   createConnection,
   deleteConnection,
@@ -161,6 +162,8 @@ ui.get("/", async (c) => {
   const states = await listStates(c.get("deps").db);
   const open = states.filter((s) => s.status === "waiting" || s.status === "active");
   const closed = states.filter((s) => s.status === "completed" || s.status === "abandoned");
+  // "?connect=<id>" (the link on a state's connections page) opens the form with that state chosen to connect to.
+  const connectTo = states.find((s) => s.id === c.req.query("connect"))?.id;
   return page(
     c,
     "dura",
@@ -176,7 +179,7 @@ ui.get("/", async (c) => {
           <StateList states={closed} />
         </details>
       )}
-      <h2>New state</h2>
+      <h2 id="new">New state</h2>
       <form class="card stack" method="post" action="/states">
         <div class="grid2">
           <div>
@@ -190,6 +193,7 @@ ui.get("/", async (c) => {
         </div>
         <label for="goal">Goal (optional, becomes the goal section)</label>
         <textarea id="goal" name="goal" class="short" placeholder="What should be achieved, and how do we know it is done?"></textarea>
+        {states.length > 0 && <NewStateConnection states={states} selected={connectTo} />}
         <div>
           <button type="submit">Create</button>
         </div>
@@ -219,10 +223,72 @@ function StateList(props: { states: State[] }) {
   );
 }
 
+/**
+ * The part of the new-state form that connects the new state to an existing one. The descriptions default to the
+ * usual case, a new phase after the chosen state, and a button (shown by app.js) swaps them. Without JS the labels
+ * say "the new state" and "the chosen state"; app.js puts the typed title and the chosen state's title in them.
+ */
+function NewStateConnection(props: { states: State[]; selected?: string }) {
+  return (
+    <details class="new-connection" open={props.selected !== undefined}>
+      <summary>Connect to an existing state (optional)</summary>
+      <div class="stack spaced">
+        <label>
+          State to connect
+          <select name="connectTo" data-connect-select>
+            <option value="">Do not connect</option>
+            {props.states.map((s) => (
+              <option value={s.id} selected={s.id === props.selected} data-title={s.title}>
+                {s.title} ({s.id})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Seen from <span data-connect-label="new">the new state</span>, what is <span data-connect-label="other">the chosen state</span>?
+          <textarea name="description" class="short" maxlength={CONNECTION_LIMITS.description} data-connect-description>
+            The previous state
+          </textarea>
+        </label>
+        <label>
+          Seen from <span data-connect-label="other">the chosen state</span>, what is <span data-connect-label="new">the new state</span>?
+          <textarea name="otherDescription" class="short" maxlength={CONNECTION_LIMITS.description} data-connect-description>
+            The next state
+          </textarea>
+        </label>
+        <div data-connect-swap-row hidden>
+          <button type="button" class="secondary" data-connect-swap>
+            Swap the descriptions
+          </button>
+        </div>
+      </div>
+    </details>
+  );
+}
+
 ui.post("/states", async (c) => {
+  const { db } = c.get("deps");
   const f = await form(c);
   const sections = f.goal?.trim() ? { goal: f.goal } : undefined;
-  const state = await createState(c.get("deps").db, { id: f.id || undefined, title: f.title ?? "", sections }, HUMAN_ACTOR);
+  const otherId = f.connectTo?.trim();
+  const link = otherId
+    ? { other: otherId, description: crlfToLf(f.description ?? ""), otherDescription: crlfToLf(f.otherDescription ?? "") }
+    : undefined;
+  // Checked before the state is made, so that a mistake in the connection does not leave a state behind unconnected.
+  if (link) {
+    await getState(db, link.other);
+    checkConnectionDescription("description", link.description);
+    checkConnectionDescription("otherDescription", link.otherDescription);
+  }
+  const state = await createState(db, { id: f.id || undefined, title: f.title ?? "", sections }, HUMAN_ACTOR);
+  if (!link) return c.redirect(stateUrl(state.id));
+  try {
+    await createConnection(db, state.id, link, HUMAN_ACTOR);
+  } catch (err) {
+    // The state exists now (the chosen one may have been deleted meanwhile): connecting is offered again on its page.
+    if (!(err instanceof ApiError)) throw err;
+    return c.redirect(connectionsUrl(state.id, `?done=connect-failed&other=${encodeURIComponent(link.other)}#connect`));
+  }
   return c.redirect(stateUrl(state.id));
 });
 
@@ -639,6 +705,9 @@ const CONNECTION_FLASH: Record<string, string> = {
   saved: "Saved the descriptions.",
   deleted: "Removed the connection.",
 };
+const CONNECTION_ERRORS: Record<string, string> = {
+  "connect-failed": "Created the state, but could not connect it. Try connecting it again below.",
+};
 
 ui.get("/s/:id/connections", async (c) => {
   const { db } = c.get("deps");
@@ -651,6 +720,7 @@ ui.get("/s/:id/connections", async (c) => {
   const otherId = c.req.query("other");
   const other = otherId ? candidates.find((s) => s.id === otherId) : undefined;
   const flash = CONNECTION_FLASH[c.req.query("done") ?? ""];
+  const failure = CONNECTION_ERRORS[c.req.query("done") ?? ""];
   return page(
     c,
     `Connections of ${state.title}`,
@@ -660,6 +730,7 @@ ui.get("/s/:id/connections", async (c) => {
       </p>
       <h1>Connections</h1>
       {flash && <Flash kind="ok">{flash}</Flash>}
+      {failure && <Flash kind="error">{failure}</Flash>}
       {otherId && !other && (
         <Flash kind="error">
           “{otherId}” cannot be connected: it does not exist, is this state, or is already connected. Choose another state below.
@@ -707,6 +778,9 @@ ui.get("/s/:id/connections", async (c) => {
       })}
 
       <h2 id="connect">Connect a state</h2>
+      <p class="muted">
+        Starting the next phase? <a href={`/?connect=${encodeURIComponent(id)}#new`}>Create a new state connected to this one</a>.
+      </p>
       {other ? (
         <form class="card stack" method="post" action={connectionsUrl(id)}>
           <input type="hidden" name="other" value={other.id} />

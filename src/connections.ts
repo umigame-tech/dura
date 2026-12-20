@@ -46,7 +46,8 @@ function view(stateId: string, row: Row, other: { id: string; title: string; sta
 
 const what = (x: string, y: string) => `Connection between "${x}" and "${y}"`;
 
-function description(name: string, value: string): string {
+/** A description, trimmed; a 400 when it is blank or too long. */
+export function checkConnectionDescription(name: string, value: string): string {
   const text = value.trim();
   if (!text) throw badRequest(`${name} must not be blank.`);
   if ([...text].length > CONNECTION_LIMITS.description) {
@@ -92,8 +93,8 @@ export async function createConnection(
   const otherId = input.other.trim();
   if (!ID_PATTERN.test(otherId)) throw badRequest(`Invalid state id "${otherId}" for other.`);
   if (otherId === stateId) throw badRequest("A state cannot be connected to itself.");
-  const fromThis = description("description", input.description);
-  const fromOther = description("otherDescription", input.otherDescription);
+  const fromThis = checkConnectionDescription("description", input.description);
+  const fromOther = checkConnectionDescription("otherDescription", input.otherDescription);
   await stateSummary(db, stateId);
   await stateSummary(db, otherId);
   const { a } = pair(stateId, otherId);
@@ -135,8 +136,8 @@ export async function updateConnection(
   patch: { description?: string; otherDescription?: string },
   actor: string,
 ): Promise<Connection> {
-  const fromThis = patch.description !== undefined ? description("description", patch.description) : undefined;
-  const fromOther = patch.otherDescription !== undefined ? description("otherDescription", patch.otherDescription) : undefined;
+  const fromThis = patch.description !== undefined ? checkConnectionDescription("description", patch.description) : undefined;
+  const fromOther = patch.otherDescription !== undefined ? checkConnectionDescription("otherDescription", patch.otherDescription) : undefined;
   if (fromThis === undefined && fromOther === undefined) throw badRequest("Pass description and/or otherDescription.");
   const thisIsA = pair(stateId, otherId).a === stateId;
   const fromA = thisIsA ? fromThis : fromOther;

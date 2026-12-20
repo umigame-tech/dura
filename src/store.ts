@@ -1,4 +1,5 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, lt, max, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNull, lt, max, type SQL, sql } from "drizzle-orm";
+import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { atomic, type DB, type Write } from "./db";
 import {
   journalEntries,
@@ -362,15 +363,22 @@ export interface RevisionPage {
 }
 
 /**
- * Cuts the rows of a version query (newest first, fetched with one row more than the limit) to a page.
- * `nextBefore` is the `before` of the next page (the oldest version returned), or null when no older version remains.
+ * Reads one page of versions, newest first: the rows matching `conditions` with a version below `opts.before`,
+ * fetched with one row more than the limit to tell whether an older page remains. `nextBefore` is the `before`
+ * of the next page (the oldest version returned), or null when no older version remains.
  */
-function revisionPage<T extends { version: number }>(rows: T[], limit: number): { revisions: T[]; nextBefore: number | null } {
+async function versionPage<T extends { version: number }>(
+  opts: RevisionPage,
+  version: SQLiteColumn,
+  conditions: SQL[],
+  fetch: (where: SQL | undefined, limit: number) => Promise<T[]>,
+): Promise<{ revisions: T[]; nextBefore: number | null }> {
+  const limit = Math.min(Math.max(opts.limit ?? REVISION_LIMIT.default, 1), REVISION_LIMIT.max);
+  const where = opts.before === undefined ? conditions : [...conditions, lt(version, opts.before)];
+  const rows = await fetch(and(...where), limit + 1);
   const revisions = rows.slice(0, limit);
   return { revisions, nextBefore: rows.length > limit ? revisions.at(-1)!.version : null };
 }
-
-const revisionLimit = (opts: RevisionPage) => Math.min(Math.max(opts.limit ?? REVISION_LIMIT.default, 1), REVISION_LIMIT.max);
 
 export async function listRevisions(
   db: DB,
@@ -379,16 +387,10 @@ export async function listRevisions(
   opts: RevisionPage = {},
 ): Promise<{ revisions: SectionRevision[]; nextBefore: number | null }> {
   await getSection(db, stateId, name);
-  const limit = revisionLimit(opts);
   const conditions = [eq(sectionRevisions.stateId, stateId), eq(sectionRevisions.name, name)];
-  if (opts.before !== undefined) conditions.push(lt(sectionRevisions.version, opts.before));
-  const rows = await db
-    .select()
-    .from(sectionRevisions)
-    .where(and(...conditions))
-    .orderBy(desc(sectionRevisions.version))
-    .limit(limit + 1);
-  return revisionPage(rows, limit);
+  return versionPage(opts, sectionRevisions.version, conditions, (where, limit) =>
+    db.select().from(sectionRevisions).where(where).orderBy(desc(sectionRevisions.version)).limit(limit),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -663,16 +665,10 @@ export async function listSummaryRevisions(
   opts: RevisionPage = {},
 ): Promise<{ revisions: JournalSummaryRevision[]; nextBefore: number | null }> {
   await getSummary(db, stateId);
-  const limit = revisionLimit(opts);
   const conditions = [eq(journalSummaryRevisions.stateId, stateId)];
-  if (opts.before !== undefined) conditions.push(lt(journalSummaryRevisions.version, opts.before));
-  const rows = await db
-    .select()
-    .from(journalSummaryRevisions)
-    .where(and(...conditions))
-    .orderBy(desc(journalSummaryRevisions.version))
-    .limit(limit + 1);
-  return revisionPage(rows, limit);
+  return versionPage(opts, journalSummaryRevisions.version, conditions, (where, limit) =>
+    db.select().from(journalSummaryRevisions).where(where).orderBy(desc(journalSummaryRevisions.version)).limit(limit),
+  );
 }
 
 /**

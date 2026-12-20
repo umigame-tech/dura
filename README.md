@@ -56,6 +56,7 @@ POST    /mcp                                          MCP（Streamable HTTP、�
 - `maxChars=<n>` を付けると、それより長い本文を先頭 n 文字（コードポイント単位）に切り、省略したことと全体の文字数を示します（JSON では `truncated` と `totalChars`）。全文は `GET /api/states/:id/journal/:seq` で読みます。
 - `GET /api/states/:id/journal/search` は State 内のジャーナルを新しい順に検索します。`q` は空白で区切ったキーワードで、すべてを本文に含む記録を返します（`"..."` で囲むと語句のまま（閉じていない `"` は末尾まで）、英字の大文字・小文字は区別しません）。`kind` で種類を絞れ、`q` と `kind` の少なくとも一方が必要です。`limit` は既定 20、上限 100 です。続きがあれば JSON の `nextBefore` に次の `before` の値が入ります。検索は過去の経緯を探すためのもので、要約以降の未読の記録を読む代わりにはなりません。
 - 要約の `coveredThroughSeq` は、書き手が実際に読んで反映した最後の seq です。サーバーが進めることはなく、最新の seq を超える値は `422 seq_out_of_range` になります。要約を書いている間に追記された記録は、次のセッションで未読として読まれます。
+- セクションと要約の revision は新しい順に、既定 20 件（`limit` の上限 100）ずつ返します。`before=<version>` はその版より前を返し、さらに古い版が残っていれば JSON の `nextBefore` に次の `before` の値が入ります（なければ null）。Markdown では末尾に「before=X で続きを読む」と書きます。
 - `replace` は Claude Code や Codex の編集ツールと同じ old/new 方式です。`old` が 1 回だけ現れることを要求し、すべて置換したいときは `replaceAll: true` を付けます。
 - セクションや本文は `Content-Type: text/markdown` の生の本文でも、JSON でも送れます。
 - エラーは `{"error": {"code": "...", "message": "..."}}` の JSON で返ります。Markdown を求めたリクエスト（`Accept: text/markdown` か `text/plain`、または `?format=md`）では、`Error (<code>): <message>` の 1 行と、JSON の error にあるほかの項目を 1 つ 1 行ずつ `<key>: <JSON の値>` で並べたテキストで返ります（例: `version_conflict` の `currentVersion: 7`）。

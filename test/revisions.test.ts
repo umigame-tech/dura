@@ -3,7 +3,7 @@ import { passkeys } from "../src/db/schema";
 import { REVISION_LIMIT } from "../src/ops/spec";
 import { setup } from "./helpers";
 
-/** Inspection #5-12: the version history is read in pages instead of every version at once. */
+/** The version history is read in pages instead of every version at once (journal #5, item 12). */
 
 /** A state whose section `plan` and summary each have `n` versions (version k holds "v<k>"). */
 async function withVersions(n: number) {
@@ -85,6 +85,11 @@ describe("the history page", () => {
     expect(second.match(/<strong>v\d+<\/strong>/g)).toEqual(["<strong>v2</strong>", "<strong>v1</strong>"]);
     expect(second).toContain('href="/s/s/sections/plan/history">← Newest');
     expect(second).not.toContain("Older →");
+
+    // Exactly one page of versions left: no link to an older page.
+    const tenLeft = await get("/s/s/sections/plan/history?before=11");
+    expect(tenLeft.match(/<strong>v\d+<\/strong>/g)).toHaveLength(10);
+    expect(tenLeft).not.toContain("Older →");
 
     // A cursor that is not a positive integer shows the newest page.
     expect((await get("/s/s/sections/plan/history?before=abc")).match(/<strong>v\d+<\/strong>/g)?.[0]).toBe("<strong>v12</strong>");

@@ -1,7 +1,7 @@
 import type { Context, Hono } from "hono";
 import { assertRead, assertWrite, requireActor, type Actor } from "../auth";
 import type { AppEnv } from "../env";
-import { ApiError, badRequest } from "../lib/errors";
+import { ApiError, badRequest, tooLarge } from "../lib/errors";
 import { hasType, operations, typeName, type Operation, type OperationId, type Param } from "./spec";
 
 /** The parsed input of an operation: every param that was given (or has a default), by its HTTP name. */
@@ -116,6 +116,36 @@ function fromString(p: Param, v: string | undefined): unknown {
   return v;
 }
 
+/** Reads a raw binary body, stopping as soon as it exceeds the param's maxBytes so a huge body is never held in memory. */
+async function readBytes(c: Context<AppEnv>, p: Param): Promise<Uint8Array> {
+  const max = p.maxBytes;
+  if (max === undefined) return new Uint8Array(await c.req.arrayBuffer());
+  const length = Number(c.req.header("Content-Length"));
+  if (Number.isFinite(length) && length > max) throw tooLarge(max);
+  const body = c.req.raw.body;
+  if (!body) return new Uint8Array();
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      throw tooLarge(max);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 export async function parseInput(c: Context<AppEnv>, op: Operation): Promise<Input> {
   const input: Input = {};
   // The version first: a write without If-Match is told so (428) before anything about its body.
@@ -127,7 +157,7 @@ export async function parseInput(c: Context<AppEnv>, op: Operation): Promise<Inp
   let json: Record<string, unknown> | undefined;
   if (bodyParams.length > 0) {
     const raw = bodyParams.find((p) => p.name === op.rawBody);
-    if (raw?.type === "bytes") input[raw.name] = new Uint8Array(await c.req.arrayBuffer());
+    if (raw?.type === "bytes") input[raw.name] = await readBytes(c, raw);
     else if (op.rawBody !== undefined && !isJson(c)) input[op.rawBody] = await c.req.text();
     else json = await jsonObject(c);
   }

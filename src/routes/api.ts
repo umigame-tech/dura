@@ -3,7 +3,7 @@ import { publicOrigin } from "../auth";
 import type { StateStatus } from "../db/schema";
 import type { AppEnv } from "../env";
 import { guideMarkdown } from "../guide";
-import { getImage, imagePath, uploadImage, type Image } from "../images";
+import { getImage, imageMarkdown, imagePath, uploadImage, type Image } from "../images";
 import { ApiError, badRequest } from "../lib/errors";
 import { notifyStatusChange } from "../notify";
 import { registerOperations, type Handlers, type Input } from "../ops/http";
@@ -152,10 +152,6 @@ function revisionsMarkdown(
       : "";
   return `# ${what}: ${revisions.length} version${revisions.length === 1 ? "" : "s"}, newest first\n\n${parts.join("\n")}${more}`;
 }
-
-/** The Markdown that shows an image. Brackets and line breaks in the alt text would end it early. */
-export const imageMarkdown = (image: Image, alt = "image") =>
-  `![${alt.replace(/[[\]\\\s]+/g, " ").trim() || "image"}](${imagePath(image.stateId, image.id)})`;
 
 function imageJson(image: Image, alt?: string) {
   return {

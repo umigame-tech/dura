@@ -226,7 +226,7 @@ remain, the output says so; pass the version it gives as \`--before\` (JSON has 
   with enough context to be unique.
 - \`428 precondition_required\`: the section exists; read it and pass \`--version\`.
 - \`422 seq_out_of_range\` (summary): \`--covered\` is beyond the last journal entry.
-- \`413 image_too_large\` / \`415 unsupported_image_type\`: images must be PNG, JPEG, WebP or GIF
+- \`413 too_large\` / \`415 unsupported_image_type\`: images must be PNG, JPEG, WebP or GIF
   (not SVG) and at most ${IMAGE_MAX_BYTES / 1024 / 1024} MB.
 
 The same version rules apply to the journal summary: on a conflict, read it again with

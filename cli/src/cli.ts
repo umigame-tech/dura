@@ -299,8 +299,9 @@ function convert(p: Param, raw: string): string | number {
 const OUTPUT: Partial<Record<OperationId, (r: { res: Response; text: string }, io: Io, print: (text: string) => void) => void>> = {
   // The Markdown goes to stdout, so `dura image put shot.png >> report.md` works; the report goes to stderr.
   uploadImage: ({ text }, io, print) => {
-    print(JSON.parse(text).image.markdown);
-    io.stderr(`${writtenMessage("uploadImage", text, {})}\n`);
+    const { image } = JSON.parse(text);
+    print(image.markdown);
+    io.stderr(`Uploaded image ${image.id} (${image.contentType}, ${image.size} bytes).\n`);
   },
   getSection: ({ res, text }, io) => {
     io.stdout(text);

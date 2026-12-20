@@ -238,7 +238,7 @@ docker run -p 8787:8787 -v dura-data:/data -e DURA_SETUP_TOKEN=... -e DURA_ORIGI
 npx wrangler d1 create dura
 ```
 
-画像は R2 バケット `dura-images`（バインディング名 `IMAGES`）に保存します。バケットがなければ、Wrangler が最初のデプロイで作ります。先に作っておく場合は次のコマンドです。バインディングがないと、画像のアップロードと取得は `501 images_not_configured` になります。
+画像は R2 バケット `dura-images`（バインディング名 `IMAGES`）に保存します。バケットがなければ、Wrangler が最初のデプロイで作ります。先に作っておく場合は次のコマンドです。R2 を有効にしていないアカウント（有効化には支払い方法の登録が要ります）ではバケットを作れずデプロイが失敗するので、画像を使わない場合は `wrangler.toml` の `[[r2_buckets]]` を消してください。バインディングがないと、画像のアップロードと取得は `501 images_not_configured` になり、それ以外は動きます。
 
 ```bash
 npx wrangler r2 bucket create dura-images

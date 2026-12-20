@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { ImageStore } from "./images";
 
@@ -19,8 +19,16 @@ export function fileImageStore(dir: string): ImageStore {
       await mkdir(dirname(path), { recursive: true });
       // Written whole under another name first, so a crash never leaves half an image under the real one.
       const tmp = `${path}.tmp`;
-      await writeFile(tmp, data);
-      await rename(tmp, path);
+      try {
+        await writeFile(tmp, data);
+        await rename(tmp, path);
+      } catch (err) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw err;
+      }
+    },
+    async delete(key) {
+      await rm(pathOf(key), { force: true });
     },
     async get(key) {
       try {
@@ -35,3 +43,6 @@ export function fileImageStore(dir: string): ImageStore {
 
 /** The default image directory for a database file. */
 export const imageDirFor = (dbPath: string) => join(dirname(resolve(dbPath)), "images");
+
+/** The image store of the Node server: DURA_IMAGES_DIR, else `images/` next to the database. */
+export const nodeImageStore = (dbPath: string, imagesDir?: string) => fileImageStore(imagesDir || imageDirFor(dbPath));

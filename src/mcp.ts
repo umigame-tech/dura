@@ -137,7 +137,7 @@ function inputOf(op: Operation, params: readonly Param[], args: Json): Json {
     const key = argOf(p);
     // null means "not given", as before the spec; clearing a value over MCP is not offered.
     let v = args[key] === null ? undefined : args[key];
-    if (p.type === "bytes" && v !== undefined) v = fromBase64(key, v);
+    if (p.type === "bytes" && v !== undefined) v = fromBase64(key, v, p.maxBytes);
     if (v !== undefined && !hasType(p, v)) throw new ToolError(`${key} must be ${typeName({ ...p, nullable: false })}.`);
     if (typeof v === "string" && p.omitBlank && !v.trim()) v = undefined;
     if (typeof v === "string") {
@@ -158,7 +158,11 @@ function inputOf(op: Operation, params: readonly Param[], args: Json): Json {
 }
 
 /** Decodes a bytes argument. Whitespace (line breaks in wrapped base64) is ignored; anything else must be base64. */
-function fromBase64(key: string, v: unknown): Uint8Array {
+function fromBase64(key: string, v: unknown, maxBytes?: number): Uint8Array {
+  // Checked before decoding, so an oversized argument is not copied again; base64 takes 4 characters per 3 bytes.
+  if (typeof v === "string" && maxBytes !== undefined && v.length > Math.ceil(maxBytes / 3) * 4 * 1.05 + 1024) {
+    throw new ToolError(`${key} is larger than the limit of ${maxBytes} bytes (${Math.round(maxBytes / 1024 / 1024)} MB).`);
+  }
   const text = typeof v === "string" ? v.replace(/\s+/g, "") : undefined;
   if (text === undefined || !/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 === 1) {
     throw new ToolError(`${key} must be base64 (the bytes of the file, not a path or a data: URL).`);

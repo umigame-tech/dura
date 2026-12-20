@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { DB } from "./db";
 import { images } from "./db/schema";
-import { ApiError, badRequest, notFound } from "./lib/errors";
+import { ApiError, badRequest, notFound, tooLarge } from "./lib/errors";
 import { nowIso, randomToken } from "./lib/util";
 import { IMAGE_MAX_BYTES } from "./ops/spec";
 import { getState } from "./store";
@@ -14,6 +14,8 @@ export interface ImageStore {
   put(key: string, data: Uint8Array, contentType: string): Promise<void>;
   /** The bytes, or null when nothing is stored under the key. */
   get(key: string): Promise<Uint8Array | null>;
+  /** Removes the bytes under the key, if any. */
+  delete(key: string): Promise<void>;
 }
 
 /** Workers: an R2 bucket binding. */
@@ -25,6 +27,9 @@ export function r2ImageStore(bucket: R2Bucket): ImageStore {
     async get(key) {
       const object = await bucket.get(key);
       return object ? new Uint8Array(await object.arrayBuffer()) : null;
+    },
+    async delete(key) {
+      await bucket.delete(key);
     },
   };
 }
@@ -38,6 +43,9 @@ export function memoryImageStore(): ImageStore {
     },
     async get(key) {
       return objects.get(key)?.slice() ?? null;
+    },
+    async delete(key) {
+      objects.delete(key);
     },
   };
 }
@@ -67,6 +75,10 @@ export type Image = typeof images.$inferSelect;
 export const imagePath = (stateId: string, imageId: string) =>
   `/api/states/${encodeURIComponent(stateId)}/images/${encodeURIComponent(imageId)}`;
 
+/** The Markdown that shows an image. Brackets, backslashes and line breaks in the alt text would end it early. */
+export const imageMarkdown = (image: Image, alt = "image") =>
+  `![${alt.replace(/[[\]\\\s]+/g, " ").trim() || "image"}](${imagePath(image.stateId, image.id)})`;
+
 const imageKey = (stateId: string, imageId: string) => `${stateId}/${imageId}`;
 
 function requireStore(store: ImageStore | undefined): ImageStore {
@@ -84,18 +96,23 @@ export async function uploadImage(db: DB, store: ImageStore | undefined, stateId
   const blobs = requireStore(store);
   await getState(db, stateId);
   if (data.byteLength === 0) throw badRequest("The image is empty: send the bytes of a PNG, JPEG, WebP or GIF file as the request body.");
-  if (data.byteLength > IMAGE_MAX_BYTES) {
-    throw new ApiError(413, "image_too_large", `The image is ${data.byteLength} bytes; the limit is ${IMAGE_MAX_BYTES} bytes (10 MB).`);
-  }
+  if (data.byteLength > IMAGE_MAX_BYTES) throw tooLarge(IMAGE_MAX_BYTES);
   const contentType = imageType(data);
   if (!contentType) {
     throw new ApiError(415, "unsupported_image_type", "Only PNG, JPEG, WebP and GIF images are accepted (not SVG).");
   }
   const id = randomToken(12);
   // The bytes first: a row whose bytes failed to store would be an image that cannot be shown.
-  await blobs.put(imageKey(stateId, id), data, contentType);
+  const key = imageKey(stateId, id);
+  await blobs.put(key, data, contentType);
   const row: Image = { stateId, id, contentType, size: data.byteLength, createdBy: actor, createdAt: nowIso() };
-  await db.insert(images).values(row);
+  try {
+    await db.insert(images).values(row);
+  } catch (err) {
+    // Without its row nothing can reach the bytes, so do not leave them behind.
+    await blobs.delete(key).catch((e: unknown) => console.error("Could not remove the bytes of an image that failed to record", e));
+    throw err;
+  }
   return row;
 }
 

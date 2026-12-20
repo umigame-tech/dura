@@ -14,6 +14,8 @@ export class ApiError extends Error {
 export const notFound = (what: string) => new ApiError(404, "not_found", `${what} was not found.`);
 export const badRequest = (message: string, details?: Record<string, unknown>) =>
   new ApiError(400, "bad_request", message, details);
+export const tooLarge = (maxBytes: number) =>
+  new ApiError(413, "too_large", `The body is larger than the limit of ${maxBytes} bytes (${Math.round(maxBytes / 1024 / 1024)} MB).`);
 
 // These match the constraint's own wording. D1 puts "SQLITE_CONSTRAINT" in the message of every constraint error
 // (UNIQUE, FOREIGN KEY, NOT NULL, triggers too), so matching that would report any of them as a conflict.

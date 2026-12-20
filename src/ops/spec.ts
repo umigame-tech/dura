@@ -71,6 +71,8 @@ export interface Param {
   readonly minimum?: number;
   /** Told to clients; the server clamps larger values. */
   readonly maximum?: number;
+  /** A bytes param: the server stops reading a larger body and rejects it with 413 too_large. */
+  readonly maxBytes?: number;
   /** A blank string counts as not given. */
   readonly omitBlank?: boolean;
   /** Clients reject a blank value before sending. */
@@ -566,6 +568,7 @@ export const OPERATIONS = {
         type: "bytes",
         in: "body",
         required: true,
+        maxBytes: IMAGE_MAX_BYTES,
         description: "The image: PNG, JPEG, WebP or GIF (not SVG), at most 10 MB",
         cli: { positional: true, path: true, label: "<file>" },
       },

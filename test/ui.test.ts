@@ -733,6 +733,53 @@ describe("web UI", () => {
     expect(h.value).toBe("rewritten![kept](/img)");
   });
 
+  it("lists a state's images and lets the human delete one", async () => {
+    const { app, get, post, tokenFor, call } = await loggedIn();
+    const token = await tokenFor("agent");
+    await call(token, "POST", "/api/states", { id: "x", title: "X" });
+    expect(await (await get("/s/x")).text()).toContain('href="/s/x/images"');
+    expect(await (await get("/s/x/images")).text()).toContain("No images yet.");
+
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+    const upload = async () =>
+      (
+        await (
+          await app.request("/api/states/x/images", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "image/png" },
+            body: png,
+          })
+        ).json()
+      ).image as { id: string; url: string; markdown: string };
+    const [first, second] = [await upload(), await upload()];
+    const list = await (await get("/s/x/images")).text();
+    expect(list).toContain(`<img src="${first.url}"`);
+    expect(list).toContain(`<code class="secret">${first.markdown}</code>`);
+    expect(list).toContain("10 B");
+    // Newest first.
+    expect(list.indexOf(second.id)).toBeLessThan(list.indexOf(first.id));
+
+    const res = await post(`/s/x/images/${first.id}/delete`, {});
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe(`/s/x/images?deleted=${first.id}`);
+    expect((await call(token, "GET", first.url)).status).toBe(404);
+    expect((await call(token, "GET", second.url)).status).toBe(200);
+    const after = await (await get(res.headers.get("Location")!)).text();
+    expect(after).toContain(`Deleted image ${first.id}.`);
+    expect(after).not.toContain(`<img src="${first.url}"`);
+    // Deleting it again, or an image of a state that does not exist, shows the error page.
+    expect((await post(`/s/x/images/${first.id}/delete`, {})).status).toBe(404);
+    expect((await post(`/s/nope/images/${first.id}/delete`, {})).status).toBe(404);
+    // Agents cannot delete images: there is no API for it, and the web UI needs the owner's session.
+    expect((await call(token, "DELETE", second.url)).status).toBe(404);
+    const asAgent = await app.request(`/s/x/images/${second.id}/delete`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, Origin: ORIGIN },
+    });
+    expect(asAgent.status).toBe(401);
+    expect((await call(token, "GET", second.url)).status).toBe(200);
+  });
+
   it("shows the server's error in app.js instead of the response", async () => {
     const { app } = await setup();
     const js = await (await app.request("/static/app.js")).text();

@@ -130,6 +130,11 @@ details summary { cursor: pointer; }
 textarea.dropping { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .image-row { margin-top: -4px; }
 .image-row .flash { flex-basis: 100%; margin: 0; white-space: pre-line; }
+.image-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.image-list li { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); gap: 14px; align-items: start; margin: 0; }
+.image-list img { display: block; max-width: 100%; max-height: 200px; border-radius: 6px; background: var(--code); }
+.image-meta { display: grid; gap: 8px; min-width: 0; }
+@media (max-width: 720px) { .image-list li { grid-template-columns: minmax(0, 1fr); } }
 `;
 
 const CLIENT_JS = `

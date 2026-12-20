@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import type { DB } from "../src/db";
 import * as schema from "../src/db/schema";
-import { getImage, r2ImageStore, uploadImage } from "../src/images";
+import { deleteImage, getImage, listImages, r2ImageStore, uploadImage } from "../src/images";
 import {
   appendJournal,
   createState,
@@ -226,5 +226,11 @@ describe("atomic writes on D1", () => {
     expect(got.data).toEqual(png);
     expect(await count("images", "img")).toBe(1);
     await expect(getImage(db, store, "img", "nope")).rejects.toMatchObject({ code: "image_not_found" });
+
+    expect((await listImages(db, "img")).map((i) => i.id)).toEqual([image.id]);
+    await deleteImage(db, store, "img", image.id);
+    expect(await count("images", "img")).toBe(0);
+    expect(await proxy.env.IMAGES.head(`img/${image.id}`)).toBeNull();
+    await expect(deleteImage(db, store, "img", image.id)).rejects.toMatchObject({ code: "image_not_found" });
   });
 });

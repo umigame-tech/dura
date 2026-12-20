@@ -61,7 +61,8 @@ A **state** has a status and two kinds of content:
   like a section. A new session reads the summary and only the journal entries after that seq.
 - **Images** (PNG, JPEG, WebP or GIF, at most ${IMAGE_MAX_BYTES / 1024 / 1024} MB each) belong to a state. Markdown anywhere
   in the state shows one as \`![alt](/api/states/<state>/images/<imageId>)\`. Images are never deleted
-  automatically, since earlier versions and journal entries may still show them.
+  automatically, since earlier versions and journal entries may still show them. The human can add images
+  in the web UI to the status note, journal entries and sections.
 
 Status is one of \`active\`, \`waiting\`, \`completed\`, \`abandoned\`.
 Changing it to \`waiting\` or \`completed\` notifies the human.

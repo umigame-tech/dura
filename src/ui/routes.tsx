@@ -258,7 +258,7 @@ ui.get("/s/:id", async (c) => {
                 </option>
               ))}
             </select>
-            <textarea name="statusNote" class="short" placeholder="Status note">
+            <textarea name="statusNote" class="short" placeholder="Status note" data-images={id}>
               {state.statusNote ?? ""}
             </textarea>
             <div>
@@ -325,7 +325,7 @@ ui.get("/s/:id", async (c) => {
             <label for="kind">Kind</label>
             <input id="kind" name="kind" type="text" value="note" class="narrow kind" />
           </div>
-          <textarea name="body" class="short" required></textarea>
+          <textarea name="body" class="short" required data-images={id}></textarea>
           <div>
             <button type="submit">Append</button>
           </div>
@@ -433,7 +433,7 @@ function EditPage(props: {
       )}
       <form class="stack" method="post" action={sectionUrl(state.id, name)}>
         <input type="hidden" name="version" value={String(props.version)} />
-        <textarea id="content" name="content" autofocus>
+        <textarea id="content" name="content" autofocus data-images={state.id}>
           {props.content}
         </textarea>
         <div class="row">

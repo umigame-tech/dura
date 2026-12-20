@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { journalEntries, passkeys, pushSubscriptions, states, webhooks } from "../src/db/schema";
 import type { Deps } from "../src/env";
 import { ASSET_VERSION, contentVersion, ICON } from "../src/routes/assets";
+import { IMAGE_MAX_BYTES } from "../src/ops/spec";
 import { INLINE_SCRIPT, INLINE_SCRIPT_SHA256 } from "../src/ui/layout";
 import { SOURCE_ICON_SHA256 } from "../src/routes/icons";
 import { base64urlEncode, ID_PATTERN, SECTION_NAME_PATTERN } from "../src/lib/util";
@@ -610,6 +611,126 @@ describe("web UI", () => {
       expect(res.status, path).toBe(401);
       expect((await res.json()).error, path).toEqual({ code: "unauthorized", message: "Please log in again." });
     }
+  });
+
+  // The tests have no DOM, so this checks the markup and runs the upload code with stand-ins. The event handlers (the
+  // button, pasting with and without text, dropping), the blocked submit mid-upload and no button without JS were
+  // checked by hand in Chromium.
+  it("lets the status note, journal and section textareas take images", async () => {
+    const { app, get, post } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    const state = await (await get("/s/x")).text();
+    expect(state).toMatch(/<textarea name="statusNote"[^>]* data-images="x"/);
+    expect(state).toMatch(/<textarea name="body"[^>]* data-images="x"/);
+    expect(await (await get("/s/x/sections/goal/edit")).text()).toMatch(/<textarea id="content"[^>]* data-images="x"/);
+    // A new state has no id to upload to yet.
+    expect(await (await get("/")).text()).not.toContain("data-images");
+
+    const js = await (await app.request("/static/app.js")).text();
+    expect(js).toContain(`const IMAGE_MAX_BYTES = ${IMAGE_MAX_BYTES};`);
+    expect(js).toContain('"/api/states/" + encodeURIComponent(stateId) + "/images?alt="');
+    // The button exists only once app.js runs.
+    expect(js).toContain('for (const area of document.querySelectorAll("textarea[data-images]"))');
+
+    // The image code up to the event handlers, run with stand-ins for fetch and the page.
+    const uploads: { url: string; ok: boolean }[] = [];
+    const fetchStub = async (url: string) => {
+      const ok = !url.includes("alt=bad");
+      uploads.push({ url, ok });
+      return ok
+        ? Response.json({ image: { markdown: `![${new URL(url, ORIGIN).searchParams.get("alt")}](/img)` } }, { status: 201 })
+        : Response.json({ error: { message: "Only PNG, JPEG, WebP and GIF images are accepted (not SVG)." } }, { status: 415 });
+    };
+    const code = js.slice(js.indexOf("// Images:"), js.indexOf("const hasFiles"));
+    const requestErrorSource = /async function requestError[\s\S]*?\n}\n/.exec(js)![0];
+    const showErrorSource = /function showError[\s\S]*?\n}\n/.exec(js)![0];
+    const images = new Function(
+      "fetch",
+      `${requestErrorSource}${showErrorSource}${code}; return { imageAlt, replacePlaceholder, removePlaceholder, addImages };`,
+    )(fetchStub) as {
+      imageAlt: (n: string) => string;
+      replacePlaceholder: (area: object, mark: string, text: string) => boolean;
+      removePlaceholder: (area: object, mark: string) => boolean;
+      addImages: (area: object, files: object[], errEl: object) => Promise<void>;
+    };
+    const { imageAlt, replacePlaceholder, removePlaceholder, addImages } = images;
+    expect(imageAlt("screen shot.png")).toBe("screen shot");
+    expect(imageAlt("archive.tar.gz")).toBe("archive.tar");
+    expect(imageAlt("")).toBe("");
+
+    // A stand-in for a textarea with what the code uses.
+    const area = (value: string, start: number, end = start) => ({
+      value,
+      selectionStart: start,
+      selectionEnd: end,
+      dataset: { images: "x" },
+      form: { dataset: {} as Record<string, string> },
+      focus() {},
+      setRangeText(text: string, from: number, to: number, mode?: string) {
+        this.value = this.value.slice(0, from) + text + this.value.slice(to);
+        if (mode === "end") this.selectionStart = this.selectionEnd = from + text.length;
+      },
+      setSelectionRange(from: number, to: number) {
+        this.selectionStart = from;
+        this.selectionEnd = to;
+      },
+    });
+    const mark = "![Uploading image 1…]()";
+    // Caret right after the placeholder: it goes after the image, with nothing selected.
+    const a = area(`ab${mark}`, 2 + mark.length);
+    expect(replacePlaceholder(a, mark, "![x](/i)")).toBe(true);
+    expect([a.value, a.selectionStart, a.selectionEnd]).toEqual(["ab![x](/i)", 10, 10]);
+    // Text typed after it keeps the caret at its end; text before it is untouched.
+    const b = area(`a${mark}cd`, 1 + mark.length + 2);
+    replacePlaceholder(b, mark, "");
+    expect([b.value, b.selectionStart]).toEqual(["acd", 3]);
+    const c = area(`a${mark}cd`, 1);
+    replacePlaceholder(c, mark, "IMG");
+    expect([c.value, c.selectionStart]).toEqual(["aIMGcd", 1]);
+    expect(replacePlaceholder(area("gone", 0), mark, "x")).toBe(false);
+    // A failed image leaves no empty line between the others.
+    const d = area(`A\n${mark}\nB`, 0);
+    removePlaceholder(d, mark);
+    expect(d.value).toBe("A\nB");
+
+    // Three images, one refused: the others replace their placeholders, the refused one leaves nothing, the error is
+    // shown and the form may be sent again.
+    const e = area("note: ", 6);
+    const errEl = { hidden: true, textContent: "" };
+    const file = (name: string) => ({ name, size: 100, type: "image/png" });
+    await addImages(e, [file("one.png"), file("bad.png"), file("three.png")], errEl);
+    expect(e.value).toBe("note: ![one](/img)\n![three](/img)");
+    expect(e.form.dataset.uploading).toBe("0");
+    expect([errEl.hidden, errEl.textContent]).toEqual([false, "Only PNG, JPEG, WebP and GIF images are accepted (not SVG)."]);
+    expect(uploads.map((u) => u.url)).toContain("/api/states/x/images?alt=one");
+    // Too large: refused before uploading.
+    const before = uploads.length;
+    const f = area("", 0);
+    await addImages(f, [{ name: "big.png", size: IMAGE_MAX_BYTES + 1, type: "image/png" }], errEl);
+    expect([f.value, uploads.length, errEl.textContent]).toEqual(["", before, `big.png is larger than ${IMAGE_MAX_BYTES / 1024 / 1024} MB.`]);
+    // The "wait" message from a blocked submit goes away once the uploads are done.
+    const g = area("", 0);
+    const waitEl = { hidden: false, textContent: "Wait for the images to finish uploading." };
+    const pending = addImages(g, [file("late.png")], waitEl);
+    waitEl.hidden = false; // the submit handler shows it while the upload runs
+    await pending;
+    expect(waitEl.hidden).toBe(true);
+    // ...but not while another upload into the same form still runs.
+    const g1 = area("", 0);
+    g1.form.dataset.uploading = "1"; // another addImages, still uploading
+    const waitEl2 = { hidden: false, textContent: "Wait for the images to finish uploading." };
+    const early = addImages(g1, [file("early.png")], waitEl2);
+    waitEl2.hidden = false; // the submit handler shows it while the uploads run
+    await early;
+    expect(waitEl2.hidden).toBe(false);
+    // The placeholder edited away meanwhile: the image still goes in, after the selection rather than over it.
+    const h = area("", 0);
+    const lost = addImages(h, [file("kept.png")], errEl);
+    h.value = "rewritten";
+    h.selectionStart = 2;
+    h.selectionEnd = 9;
+    await lost;
+    expect(h.value).toBe("rewritten![kept](/img)");
   });
 
   it("shows the server's error in app.js instead of the response", async () => {

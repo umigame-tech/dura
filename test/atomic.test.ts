@@ -209,6 +209,39 @@ describe("atomic writes (Node / better-sqlite3)", () => {
     const statuses = (await Promise.all([put("a"), put("b")])).map((r) => r.status).sort();
     expect(statuses).toEqual([200, 409]);
   });
+
+  // Through the store: both creates look up the same free id before either inserts it.
+  it("gives concurrent creates with the same title different generated ids", async () => {
+    const { db } = await setup();
+    await createState(db, { title: "Plan" }, "me");
+
+    const created = await Promise.all([1, 2, 3].map((i) => createState(db, { title: "Plan", sections: { goal: `g${i}` } }, "me")));
+    expect(created.map((s) => s.id).sort()).toEqual(["plan-2", "plan-3", "plan-4"]);
+    expect((await db.select().from(states)).map((s) => s.id).sort()).toEqual(["plan", "plan-2", "plan-3", "plan-4"]);
+    // Each state got its own initial section.
+    expect((await db.select().from(sections)).map((s) => s.stateId).sort()).toEqual(["plan-2", "plan-3", "plan-4"]);
+  });
+
+  it("gives up with busy when every generated id is taken first", async () => {
+    const { db, call, tokenFor } = await setup();
+    const t = await tokenFor("orchestrator");
+    // Every insert fails as if a concurrent create took the id after the lookup.
+    await failWhen(
+      db,
+      `CREATE TRIGGER lose BEFORE INSERT ON states BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: states.id'); END`,
+    );
+
+    const res = await call(t, "POST", "/api/states", { title: "Plan" });
+    expect(res.status).toBe(503);
+    expect((await res.json()).error.code).toBe("busy");
+    expect(await db.select().from(states)).toEqual([]);
+  });
+
+  it("still rejects an explicit id that is taken", async () => {
+    const { db } = await setup();
+    await createState(db, { id: "plan", title: "Plan" }, "me");
+    await expect(createState(db, { id: "plan", title: "Plan" }, "me")).rejects.toMatchObject({ code: "already_exists" });
+  });
 });
 
 describe("atomic writes (D1)", () => {

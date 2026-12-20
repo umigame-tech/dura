@@ -124,6 +124,12 @@ describe("atomic writes on D1", () => {
     expect((await listJournal(db, "w")).map((e) => e.body)).toEqual(["Status changed from **active** to **waiting**.\n\nQ"]);
   });
 
+  it("gives concurrent creates with the same title different generated ids", async () => {
+    await createState(db, { title: "Race" }, "me");
+    const created = await Promise.all([1, 2, 3].map(() => createState(db, { title: "Race" }, "me")));
+    expect(created.map((s) => s.id).sort()).toEqual(["race-2", "race-3", "race-4"]);
+  });
+
   it("retries concurrent journal appends on the next seq", async () => {
     await createState(db, { id: "j", title: "J" }, "me");
     await Promise.all(Array.from({ length: 5 }, (_, i) => appendJournal(db, "j", "me", "note", `n${i}`)));

@@ -71,15 +71,35 @@ export async function createState(
   if (input.status !== undefined) assertStatus(input.status);
   for (const name of Object.keys(input.sections ?? {})) assertSectionName(name);
 
-  let id = input.id?.trim();
+  const id = input.id?.trim();
   if (id) {
     if (!ID_PATTERN.test(id)) {
       throw badRequest(`Invalid id "${id}". Use lowercase letters, digits, "-" or "_" (max 64 chars).`);
     }
-  } else {
-    id = await uniqueSlug(db, slugify(title) || "state");
+    return insertState(db, id, title, input, actor);
   }
 
+  // A generated id can be taken by a concurrent create between the lookup and the insert: then the next free one is tried.
+  const base = slugify(title) || "state";
+  for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+    const candidate = await uniqueSlug(db, base);
+    try {
+      return await insertState(db, candidate, title, input, actor);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.code === "already_exists")) throw err;
+    }
+  }
+  // Every attempt lost. The caller did not choose the id, so it is told to retry rather than that the id exists.
+  throw new ApiError(503, "busy", "Could not create the state because of heavy concurrent writes. Please retry.");
+}
+
+async function insertState(
+  db: DB,
+  id: string,
+  title: string,
+  input: { status?: StateStatus; statusNote?: string | null; sections?: Record<string, string> },
+  actor: string,
+): Promise<State> {
   const ts = nowIso();
   // The state and its initial sections are written together, so a failure never leaves a half-created state.
   const writes: [Write, ...Write[]] = [

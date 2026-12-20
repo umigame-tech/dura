@@ -135,25 +135,45 @@ describe("web UI", () => {
 
     const first = await (await get("/s/x?section=goal")).text();
     expect(entries(first)).toEqual(range(23, 14));
-    expect(first).toContain("Page 1 of 3 · 23 entries");
-    expect(first).toContain('href="/s/x?section=goal&amp;jpage=2#journal"');
+    expect(first).toContain("#23–#14 · 23 entries");
+    expect(first).toContain('href="/s/x?section=goal&amp;jbefore=14#journal"');
     expect(first).not.toContain("← Newer");
 
-    const second = await (await get("/s/x?jpage=2")).text();
+    const second = await (await get("/s/x?jbefore=14")).text();
     expect(entries(second)).toEqual(range(13, 4));
-    expect(second).toContain('href="/s/x?section=goal&amp;jpage=2"');
+    // Section tabs keep the page.
+    expect(second).toContain('href="/s/x?section=goal&amp;jbefore=14"');
+    expect(second).toContain('href="/s/x?jafter=13#journal"');
 
-    const last = await (await get("/s/x?jpage=3")).text();
+    const last = await (await get("/s/x?jbefore=4")).text();
     expect(entries(last)).toEqual(range(3, 1));
-    expect(last).toContain('href="/s/x?jpage=2#journal"');
+    expect(last).toContain('href="/s/x?jafter=3#journal"');
     expect(last).not.toContain("Older →");
 
-    expect(await (await get("/s/x?jpage=99")).text()).toContain("Page 3 of 3");
-    expect(await (await get("/s/x?jpage=abc")).text()).toContain("Page 1 of 3");
+    // Newer from the last page: the 10 entries above it, with more still newer.
+    const back = await (await get("/s/x?jafter=3")).text();
+    expect(entries(back)).toEqual(range(13, 4));
+    expect(back).toContain('href="/s/x?jafter=13#journal"');
+    expect(back).toContain('href="/s/x?jbefore=4#journal"');
+    // No more than a page above the cursor: the newest page, without a cursor in its links.
+    const newest = await (await get("/s/x?section=goal&jafter=13")).text();
+    expect(entries(newest)).toEqual(range(23, 14));
+    expect(newest).not.toContain("← Newer");
+    expect(newest).toContain('href="/s/x?section=goal"');
 
-    const added = await post("/s/x/journal", { kind: "note", body: "entry-24-end" });
-    expect(added.headers.get("Location")).toBe("/s/x#j24");
-    expect(await (await get("/s/x")).text()).toContain('id="j24"');
+    // Entries appended while paging do not shift an older page.
+    await post("/s/x/journal", { kind: "note", body: "entry-24-end" });
+    expect(entries(await (await get("/s/x?jbefore=14")).text())).toEqual(range(13, 4));
+
+    // A cursor that is not a positive integer, or whose page is empty, shows the newest page.
+    for (const q of ["jbefore=abc", "jbefore=0", "jbefore=1", "jafter=-1", "jafter=99", "jpage=2"]) {
+      expect(entries(await (await get(`/s/x?${q}`)).text()), q).toEqual(range(24, 15));
+    }
+    expect(entries(await (await get("/s/x?jbefore=99")).text())).toEqual(range(24, 15));
+
+    const added = await post("/s/x/journal", { kind: "note", body: "entry-25-end" });
+    expect(added.headers.get("Location")).toBe("/s/x#j25");
+    expect(await (await get("/s/x")).text()).toContain('id="j25"');
   });
 
   it("puts the menu in a side nav that can stay collapsed", async () => {

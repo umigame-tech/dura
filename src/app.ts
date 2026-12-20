@@ -21,6 +21,8 @@ export function createApp(deps: Deps) {
   // Markdown written by agents may show images from anywhere, so img-src stays open, as before this policy. The risk:
   // an agent can put data in an image URL that the browser then requests. Close it with img-src 'self' (or a list of
   // hosts, or an image proxy) if that matters more than external images.
+  // Decided (2026-12-20) to keep it open: whoever writes such a URL already holds the data and could send it directly,
+  // and an image cannot read the page, so the added exposure is the viewer's IP address and viewing time.
   // Referrer-Policy must not be no-referrer: browsers then send "Origin: null" on form posts, and the CSRF checks
   // reject them. hono's defaults also send Cross-Origin-Resource-Policy: same-origin, so other sites cannot embed
   // these responses; nothing here is meant to be embedded.

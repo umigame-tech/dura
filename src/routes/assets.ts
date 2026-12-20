@@ -415,24 +415,27 @@ for (const area of document.querySelectorAll("textarea[data-images]")) {
   }
 }
 
-// New-state form: the description labels name the typed title and the chosen state, and a button swaps the two
-// descriptions (for connecting a new state that comes before the chosen one). Without JS the labels stay generic.
+// New-state form: the description labels name the typed title and the chosen state, choosing a state makes the
+// descriptions required, and a button swaps them (for connecting a new state that comes before the chosen one).
+// Without JS the labels stay generic, and a blank description gets the server's error page.
 const connectSelect = document.querySelector("[data-connect-select]");
 if (connectSelect) {
   const form = connectSelect.form;
   const titleInput = form.querySelector("input[name=title]");
+  const [mine, theirs] = form.querySelectorAll("[data-connect-description]");
   const quoted = (text) => "\u201c" + text + "\u201d";
-  const syncLabels = () => {
+  const sync = () => {
     const option = connectSelect.selectedOptions[0];
-    const other = option && option.value ? quoted(option.dataset.title) : "the chosen state";
+    const chosen = Boolean(option && option.value);
+    const other = chosen ? quoted(option.dataset.title) : "the chosen state";
     const title = titleInput && titleInput.value.trim() ? quoted(titleInput.value.trim()) : "the new state";
     for (const el of form.querySelectorAll("[data-connect-label]")) el.textContent = el.dataset.connectLabel === "new" ? title : other;
+    mine.required = theirs.required = chosen;
   };
-  connectSelect.addEventListener("change", syncLabels);
-  if (titleInput) titleInput.addEventListener("input", syncLabels);
-  syncLabels();
+  connectSelect.addEventListener("change", sync);
+  if (titleInput) titleInput.addEventListener("input", sync);
+  sync();
   const swap = form.querySelector("[data-connect-swap]");
-  const [mine, theirs] = form.querySelectorAll("[data-connect-description]");
   form.querySelector("[data-connect-swap-row]").hidden = false;
   swap.addEventListener("click", () => {
     [mine.value, theirs.value] = [theirs.value, mine.value];

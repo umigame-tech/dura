@@ -13,7 +13,7 @@ import {
   type WebhookKind,
 } from "../db/schema";
 import {
-  checkConnectionDescription,
+  checkConnectionInput,
   type Connection,
   createConnection,
   deleteConnection,
@@ -275,11 +275,8 @@ ui.post("/states", async (c) => {
     ? { other: otherId, description: crlfToLf(f.description ?? ""), otherDescription: crlfToLf(f.otherDescription ?? "") }
     : undefined;
   // Checked before the state is made, so that a mistake in the connection does not leave a state behind unconnected.
-  if (link) {
-    await getState(db, link.other);
-    checkConnectionDescription("description", link.description);
-    checkConnectionDescription("otherDescription", link.otherDescription);
-  }
+  // A blank description gets the error page, as on the other forms here; with JS, choosing a state makes them required.
+  if (link) await checkConnectionInput(db, link);
   const state = await createState(db, { id: f.id || undefined, title: f.title ?? "", sections }, HUMAN_ACTOR);
   if (!link) return c.redirect(stateUrl(state.id));
   try {
@@ -706,7 +703,7 @@ const CONNECTION_FLASH: Record<string, string> = {
   deleted: "Removed the connection.",
 };
 const CONNECTION_ERRORS: Record<string, string> = {
-  "connect-failed": "Created the state, but could not connect it. Try connecting it again below.",
+  "connect-failed": "Created the state, but could not connect it, and the descriptions you wrote were not saved. Try connecting it again below.",
 };
 
 ui.get("/s/:id/connections", async (c) => {

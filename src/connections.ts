@@ -47,7 +47,7 @@ function view(stateId: string, row: Row, other: { id: string; title: string; sta
 const what = (x: string, y: string) => `Connection between "${x}" and "${y}"`;
 
 /** A description, trimmed; a 400 when it is blank or too long. */
-export function checkConnectionDescription(name: string, value: string): string {
+function checkConnectionDescription(name: string, value: string): string {
   const text = value.trim();
   if (!text) throw badRequest(`${name} must not be blank.`);
   if ([...text].length > CONNECTION_LIMITS.description) {
@@ -84,19 +84,28 @@ export async function listConnections(db: DB, stateId: string, visible: (otherId
     .sort((x, y) => (x.other.id < y.other.id ? -1 : x.other.id > y.other.id ? 1 : 0));
 }
 
+/**
+ * Checks a new connection's input apart from the state it starts from: the other state's id and existence, and both
+ * descriptions. Returns them trimmed. The new-state form calls it before making the state, then createConnection.
+ */
+export async function checkConnectionInput(db: DB, input: { other: string; description: string; otherDescription: string }) {
+  const otherId = input.other.trim();
+  if (!ID_PATTERN.test(otherId)) throw badRequest(`Invalid state id "${otherId}" for other.`);
+  const fromThis = checkConnectionDescription("description", input.description);
+  const fromOther = checkConnectionDescription("otherDescription", input.otherDescription);
+  await stateSummary(db, otherId);
+  return { otherId, fromThis, fromOther };
+}
+
 export async function createConnection(
   db: DB,
   stateId: string,
   input: { other: string; description: string; otherDescription: string },
   actor: string,
 ): Promise<Connection> {
-  const otherId = input.other.trim();
-  if (!ID_PATTERN.test(otherId)) throw badRequest(`Invalid state id "${otherId}" for other.`);
-  if (otherId === stateId) throw badRequest("A state cannot be connected to itself.");
-  const fromThis = checkConnectionDescription("description", input.description);
-  const fromOther = checkConnectionDescription("otherDescription", input.otherDescription);
+  if (input.other.trim() === stateId) throw badRequest("A state cannot be connected to itself.");
+  const { otherId, fromThis, fromOther } = await checkConnectionInput(db, input);
   await stateSummary(db, stateId);
-  await stateSummary(db, otherId);
   const { a } = pair(stateId, otherId);
   const ts = nowIso();
   try {

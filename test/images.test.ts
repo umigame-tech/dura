@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -270,5 +270,10 @@ describe("image files on Node", () => {
     await store.delete("s/abc");
     expect(await store.get("s/abc")).toBeNull();
     expect(readdirSync(join(dir, "s"))).toEqual([]);
+
+    // A write that fails (here a directory stands where the file goes) leaves no .tmp behind.
+    mkdirSync(join(dir, "s", "taken"));
+    await expect(store.put("s/taken", PNG, "image/png")).rejects.toThrow();
+    expect(readdirSync(join(dir, "s"))).toEqual(["taken"]);
   });
 });

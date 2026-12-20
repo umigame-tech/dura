@@ -11,6 +11,8 @@ export const STATUSES = ["active", "waiting", "completed", "abandoned"] as const
 /** Page sizes of the journal. The store applies them; the spec tells clients. */
 export const JOURNAL_LIMIT = { default: 200, max: 1000 } as const;
 export const SEARCH_LIMIT = { default: 20, max: 100 } as const;
+/** Page size of the version history of a section or of the summary, newest first. */
+export const REVISION_LIMIT = { default: 20, max: 100 } as const;
 /**
  * The resume procedure the guide, the MCP instructions and the CLI hints describe: read the entries after the
  * summary in pages of RESUME.page entries with bodies cut at RESUME.maxChars, and update the summary when about
@@ -185,6 +187,25 @@ const revisionChars = {
   minimum: 1,
   description: "In Markdown, cut each version longer than this many characters; the cut is marked (JSON always has the whole text)",
   cli: { label: "<n>", help: "cut each version to n characters (the cut is marked)" },
+} as const satisfies Param;
+
+const revisionBefore = {
+  name: "before",
+  type: "integer",
+  in: "query",
+  minimum: 1,
+  description: "Only versions below this one (the next page, from nextBefore)",
+  cli: { label: "<version>", help: "only versions below this one (the next page)" },
+} as const satisfies Param;
+
+const revisionLimit = {
+  name: "limit",
+  type: "integer",
+  in: "query",
+  minimum: 1,
+  maximum: REVISION_LIMIT.max,
+  description: `At most this many versions (default ${REVISION_LIMIT.default})`,
+  cli: { label: "<n>", help: "at most n versions" },
 } as const satisfies Param;
 
 const version = (what: string, required = false) =>
@@ -415,12 +436,14 @@ export const OPERATIONS = {
     path: "/states/:id/sections/:name/revisions",
     auth: "read",
     markdown: "yes",
-    doc: "every version of a section, newest first",
-    params: [stateId, sectionName, revisionChars],
-    cli: { command: "section revisions", summary: "Print every version of a section, newest first" },
+    doc: "versions of a section, newest first",
+    params: [stateId, sectionName, revisionBefore, revisionLimit, revisionChars],
+    cli: { command: "section revisions", summary: "Print the versions of a section, newest first (--before for older ones)" },
     mcp: {
       tool: "list_section_revisions",
-      description: "Read every version of a section, newest first, with who wrote each and when. Use it to see what changed or to recover dropped text.",
+      description:
+        "Read the versions of a section, newest first, with who wrote each and when. Use it to see what changed or to recover dropped text. " +
+        "If older versions remain, the output says so and gives the next `before`.",
     },
   },
   getSummary: {
@@ -475,12 +498,14 @@ export const OPERATIONS = {
     path: "/states/:id/summary/revisions",
     auth: "read",
     markdown: "yes",
-    doc: "every version of the summary, newest first",
-    params: [stateId, revisionChars],
-    cli: { command: "summary revisions", summary: "Print every version of the journal summary, newest first" },
+    doc: "versions of the summary, newest first",
+    params: [stateId, revisionBefore, revisionLimit, revisionChars],
+    cli: { command: "summary revisions", summary: "Print the versions of the journal summary, newest first (--before for older ones)" },
     mcp: {
       tool: "list_summary_revisions",
-      description: "Read every version of the journal summary, newest first, each with the journal seq it covered through.",
+      description:
+        "Read the versions of the journal summary, newest first, each with the journal seq it covered through. " +
+        "If older versions remain, the output says so and gives the next `before`.",
     },
   },
   appendJournal: {

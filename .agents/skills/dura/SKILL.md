@@ -219,8 +219,8 @@ curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" \
 | タイトルを変える | `dura title "検索の書き直し（第 2 期）"` |
 | 読める State の一覧 | `dura list` |
 | State を作る（ユーザーに確認してから） | `dura create --id search --title "検索の書き直し" --section goal=goal.md`（`--section` は繰り返せる） |
-| セクションの過去の版を読む（新しい順） | `dura section revisions tasks` |
-| 要約の過去の版を読む（新しい順） | `dura summary revisions` |
+| セクションの過去の版を読む（新しい順） | `dura section revisions tasks`（既定 20 件。続きは出力の `before`） |
+| 要約の過去の版を読む（新しい順） | `dura summary revisions`（既定 20 件。続きは出力の `before`） |
 
 ```bash
 dura summary get   # 要約がなければ summary_not_found。反映済みの seq を C とする
@@ -258,10 +258,10 @@ dura は `POST $DURA_URL/mcp` で MCP サーバー（Streamable HTTP）を提供
 | `get_section` | `dura section get` | `state`, `name` |
 | `put_section` | `dura section put` | `state`, `name`, `content`, `version`（新規作成は省略） |
 | `replace_in_section` | `dura section replace` | `state`, `name`, `old`, `new`, `replaceAll`, `version`（必須） |
-| `list_section_revisions` | `dura section revisions` | `state`, `name` |
+| `list_section_revisions` | `dura section revisions` | `state`, `name`, `before`, `limit`, `maxChars` |
 | `get_summary` | `dura summary get` | `state` |
 | `put_summary` | `dura summary put` | `state`, `content`, `coveredThroughSeq`, `version`（新規作成は省略） |
-| `list_summary_revisions` | `dura summary revisions` | `state` |
+| `list_summary_revisions` | `dura summary revisions` | `state`, `before`, `limit`, `maxChars` |
 | `append_journal` | `dura log` | `state`, `body`, `kind` |
 | `set_status` | `dura status` | `state`, `status`, `note` |
 | `set_title` | `dura title` | `state`, `title` |

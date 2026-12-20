@@ -32,6 +32,8 @@ import { Diff, Flash, Layout, Markdown, StatusBadge, Time } from "./layout";
 export const ui = new Hono<AppEnv>();
 
 const JOURNAL_PAGE = 10;
+/** Versions per page of a section's history. Each shows a diff, so the page stays short. */
+const HISTORY_PAGE = 10;
 /** Set by app.js when the side menu is collapsed on a wide screen, so the page renders collapsed without a flash. */
 export const NAV_COOKIE = "dura_nav";
 
@@ -473,7 +475,17 @@ ui.get("/s/:id/sections/:name/history", async (c) => {
   const { db } = c.get("deps");
   const { id, name } = c.req.param();
   const state = await getState(db, id);
-  const revisions = await listRevisions(db, id, name);
+  const before = Number.parseInt(c.req.query("before") ?? "", 10);
+  const paged = Number.isSafeInteger(before) && before > 0;
+  // One version more than the page: the diff of the oldest version shown needs the one before it,
+  // and its presence says that an older page exists.
+  const { revisions: rows } = await listRevisions(db, id, name, {
+    before: paged ? before : undefined,
+    limit: HISTORY_PAGE + 1,
+  });
+  const revisions = rows.slice(0, HISTORY_PAGE);
+  const older = rows.length > HISTORY_PAGE ? revisions.at(-1)!.version : null;
+  const historyUrl = (b?: number) => sectionUrl(id, name, `/history${b === undefined ? "" : `?before=${b}`}`);
   return page(
     c,
     `History of ${name}`,
@@ -490,13 +502,19 @@ ui.get("/s/:id/sections/:name/history", async (c) => {
               {r.updatedBy} · <Time iso={r.createdAt} />
             </span>
           </div>
-          <Diff before={revisions[i + 1]?.content ?? ""} after={r.content} />
+          <Diff before={rows[i + 1]?.content ?? ""} after={r.content} />
           <details>
             <summary class="muted">Full text of v{r.version}</summary>
             <Markdown source={r.content} />
           </details>
         </div>
       ))}
+      {(paged || older !== null) && (
+        <nav class="pager">
+          {paged ? <a href={historyUrl()}>← Newest</a> : <span />}
+          {older !== null ? <a href={historyUrl(older)}>Older →</a> : <span />}
+        </nav>
+      )}
     </>,
   );
 });

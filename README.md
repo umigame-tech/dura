@@ -38,10 +38,10 @@ PATCH   /api/states/:id                               {title?, status?, statusNo
 GET     /api/states/:id/sections/:name                セクション（ETag に version が入ります）
 PUT     /api/states/:id/sections/:name                全文の書き込み（If-Match: version）
 POST    /api/states/:id/sections/:name/replace        old/new による部分置換（If-Match 必須）
-GET     /api/states/:id/sections/:name/revisions      全 revision
+GET     /api/states/:id/sections/:name/revisions      revision（新しい順、?before=&limit=）
 GET     /api/states/:id/summary                       再開用の要約（ETag に version、X-Covered-Through-Seq に反映済みの seq）
 PUT     /api/states/:id/summary                       要約の書き込み {content, coveredThroughSeq}（If-Match: version）
-GET     /api/states/:id/summary/revisions             要約の全 revision
+GET     /api/states/:id/summary/revisions             要約の revision（新しい順、?before=&limit=）
 GET     /api/states/:id/journal                       ジャーナル（?after=<seq> か ?before=<seq>、?limit=, ?maxChars=）
 GET     /api/states/:id/journal/:seq                  ジャーナル 1 件の全文
 GET     /api/states/:id/journal/search                ジャーナルの検索（?q=, ?kind=, ?before=, ?limit=, ?maxChars=）
@@ -56,6 +56,7 @@ POST    /mcp                                          MCP（Streamable HTTP、�
 - `maxChars=<n>` を付けると、それより長い本文を先頭 n 文字（コードポイント単位）に切り、省略したことと全体の文字数を示します（JSON では `truncated` と `totalChars`）。全文は `GET /api/states/:id/journal/:seq` で読みます。
 - `GET /api/states/:id/journal/search` は State 内のジャーナルを新しい順に検索します。`q` は空白で区切ったキーワードで、すべてを本文に含む記録を返します（`"..."` で囲むと語句のまま（閉じていない `"` は末尾まで）、英字の大文字・小文字は区別しません）。`kind` で種類を絞れ、`q` と `kind` の少なくとも一方が必要です。`limit` は既定 20、上限 100 です。続きがあれば JSON の `nextBefore` に次の `before` の値が入ります。検索は過去の経緯を探すためのもので、要約以降の未読の記録を読む代わりにはなりません。
 - 要約の `coveredThroughSeq` は、書き手が実際に読んで反映した最後の seq です。サーバーが進めることはなく、最新の seq を超える値は `422 seq_out_of_range` になります。要約を書いている間に追記された記録は、次のセッションで未読として読まれます。
+- セクションと要約の revision は新しい順に、既定 20 件（`limit` の上限 100）ずつ返します。`before=<version>` はその版より前を返し、さらに古い版が残っていれば JSON の `nextBefore` に次の `before` の値が入ります（なければ null）。Markdown では末尾に「before=X で続きを読む」と書きます。
 - `replace` は Claude Code や Codex の編集ツールと同じ old/new 方式です。`old` が 1 回だけ現れることを要求し、すべて置換したいときは `replaceAll: true` を付けます。
 - セクションや本文は `Content-Type: text/markdown` の生の本文でも、JSON でも送れます。
 - エラーは `{"error": {"code": "...", "message": "..."}}` の JSON で返ります。Markdown を求めたリクエスト（`Accept: text/markdown` か `text/plain`、または `?format=md`）では、`Error (<code>): <message>` の 1 行と、JSON の error にあるほかの項目を 1 つ 1 行ずつ `<key>: <JSON の値>` で並べたテキストで返ります（例: `version_conflict` の `currentVersion: 7`）。
@@ -116,8 +117,8 @@ dura summary put --covered 41 --version 3 < summary.md  要約の書き込み（
 dura status waiting --note "名前はどちらにしますか？"
 dura title "検索の書き直し（第 2 期）"          State のタイトルを変える
 dura create --id search --title "検索の書き直し" --section goal=goal.md  State を作る（--section は繰り返せます）
-dura section revisions tasks                セクションの全版（新しい順）
-dura summary revisions                      要約の全版（新しい順、各版の反映済みの seq 付き）
+dura section revisions tasks                セクションの版（新しい順、既定 20 件。古い版は --before）
+dura summary revisions                      要約の版（新しい順、各版の反映済みの seq 付き。古い版は --before）
 dura guide                                  /api/guide を表示
 ```
 

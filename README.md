@@ -122,7 +122,7 @@ dura summary get                            要約を stdout に、version と�
 dura summary put --covered 41 --version 3 < summary.md  要約の書き込み（新規作成のときは --version を省きます）
 dura status waiting --note "名前はどちらにしますか？"
 dura status waiting --note "2 点決めてください" --questions q.json  選択肢つきの問い（JSON ファイル、- で stdin）
-dura wait <questionId>                      返信を待つ（10 秒ごと、質問から 12 時間で期限切れ。バックグラウンドで実行）
+dura wait <questionId>                      返信を待つ（10 秒ごと、質問から 12 時間で期限切れ。終了コードは回答で 0、期限切れ・closed で 3、エラーで 1 か 2。バックグラウンドで実行）
 dura question <questionId>                  質問と答えをすぐ表示
 dura title "検索の書き直し（第 2 期）"          State のタイトルを変える
 dura image put shot.png --alt "設定画面"      画像をアップロードし、表示用の Markdown を stdout に出します

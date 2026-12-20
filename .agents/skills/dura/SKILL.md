@@ -190,8 +190,6 @@ curl -sS -H "$AUTH" -H "Accept: text/markdown" "$DURA_URL/api/states/$S/journal/
 - 人間の判断が必要で止まるとき: `waiting` にし、`statusNote` に質問を具体的に書く。選択肢を示せるときは `questions` で問いと選択肢を渡す（各問いの答えは選択肢か自由記述）。レスポンスに質問の ID が返る。
 - 返信を待つとき: 質問の ID で待つ。CLI が使えるなら `dura wait <questionId>` をバックグラウンドで実行する（10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了コード 0 で終わる。待っている間はトークンを使わない）。MCP だけなら `wait_for_answer` を呼び、未回答ならもう一度呼ぶ。答えが来たら status は `active` に戻っているので、答えに従って作業を続ける。
 - `expired`（CLI は質問から 12 時間、MCP は 60 分）や `closed`（status が変わった、新しい質問に置き換わった）が返ったら待つのをやめ、セッションを終える。期限切れのときはサーバーが status note に追記し、status は `waiting` のまま残る。人間があとで返信すれば、次のセッションがジャーナルの `decision` を読んで再開する。
-- 返信を待つとき: 質問の ID で待つ。CLI が使えるなら `dura wait <questionId>` をバックグラウンドで実行する（10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了コード 0 で終わる。待っている間はトークンを使わない）。MCP だけなら `wait_for_answer` を呼び、未回答ならもう一度呼ぶ。答えが来たら status は `active` に戻っているので、答えに従って作業を続ける。
-- `expired`（CLI は質問から 12 時間、MCP は 60 分）や `closed`（status が変わった、新しい質問に置き換わった）が返ったら待つのをやめ、セッションを終える。期限切れのときはサーバーが status note に追記し、status は `waiting` のまま残る。人間があとで返信すれば、次のセッションがジャーナルの `decision` を読んで再開する。
 - `goal` の完了条件をすべて満たしたとき: `completed` にし、`statusNote` に要約を書く。
 - 作業を再開するとき: `active` に戻す。
 
@@ -229,8 +227,6 @@ jq -n '{status: "waiting", statusNote: "2 点決めてください。",
 | セクションを部分置換する | `dura section replace tasks --version 7 --old "- [ ] CI" --new "- [x] CI"` |
 | セクションを全文で書き込む | `dura section put plan --version 3 < plan.md`（新規作成は `--version` なし） |
 | status を変える | `dura status waiting --note "CLI の名前はどちらにしますか？"`（選択肢つきの問いは `--questions q.json`、`-` で stdin） |
-| 質問の返信を待つ（バックグラウンドで実行。答えが来たら終了コード 0、期限切れ・closed なら 1） | `dura wait <questionId>` |
-| 質問と答えをすぐ読む | `dura question <questionId>` |
 | 質問の返信を待つ（バックグラウンドで実行。答えが来たら終了コード 0、期限切れ・closed なら 1） | `dura wait <questionId>` |
 | 質問と答えをすぐ読む | `dura question <questionId>` |
 | タイトルを変える | `dura title "検索の書き直し（第 2 期）"` |
@@ -284,8 +280,6 @@ dura は `POST $DURA_URL/mcp` で MCP サーバー（Streamable HTTP）を提供
 | `append_journal` | `dura log` | `state`, `body`, `kind` |
 | `upload_image` | `dura image put` | `state`, `data`（base64）, `alt` |
 | `get_image` | `dura image get` | `state`, `imageId` |
-| `get_question` | `dura question` | `state`, `questionId` |
-| `wait_for_answer` | `dura wait` | `state`, `questionId`（サーバー側で最大 50 秒待つ。未回答ならもう一度呼ぶ） |
 | `get_question` | `dura question` | `state`, `questionId` |
 | `wait_for_answer` | `dura wait` | `state`, `questionId`（サーバー側で最大 50 秒待つ。未回答ならもう一度呼ぶ） |
 | `set_status` | `dura status` | `state`, `status`, `note`, `questions` |

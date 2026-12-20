@@ -323,6 +323,8 @@ async function addImages(area, files, errEl) {
   const marks = files.map(() => "![Uploading image " + ++uploadCount + "…]()");
   area.focus();
   area.setRangeText(marks.join("\\n"), area.selectionStart, area.selectionEnd, "end");
+  // setRangeText fires no input event; send one so listeners (such as the reply form's "Other") see the new text.
+  area.dispatchEvent(new Event("input", { bubbles: true }));
   const form = area.form;
   if (form) form.dataset.uploading = String(Number(form.dataset.uploading || 0) + files.length);
   const failures = [];
@@ -408,8 +410,8 @@ for (const area of document.querySelectorAll("textarea[data-images]")) {
   }
 }
 
-// Reply form: typing an answer of one's own picks "Other" for that question, and "Other" asks for that answer.
-// Without JS the human picks "Other" themselves, and the server takes a written answer with nothing picked as "Other".
+// Reply form: an answer of one's own (typed, or an image added) picks "Other" for that question, and "Other" asks
+// for that answer. Without JS the human picks "Other" themselves.
 for (const radio of document.querySelectorAll("input[type=radio][data-other]")) {
   const area = document.getElementById(radio.dataset.other);
   if (!area) continue;

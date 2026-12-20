@@ -616,9 +616,6 @@ describe("web UI", () => {
     }
   });
 
-  // The tests have no DOM, so this checks the markup and runs the upload code with stand-ins. The event handlers (the
-  // button, pasting with and without text, dropping), the blocked submit mid-upload and no button without JS were
-  // checked by hand in Chromium.
   it("lets the human reply to the open question from the state page", async () => {
     const { db, get, post, app, cookie } = await loggedIn();
     await post("/states", { title: "X", id: "x" });
@@ -664,8 +661,10 @@ describe("web UI", () => {
     const after = await (await get("/s/x")).text();
     expect(after).not.toContain(action);
 
-    // A second reply to the same question is refused.
-    expect((await post(action, { a0: "0", a1: "0" })).status).toBe(409);
+    // A second reply to the same question shows the first instead of an error, and records nothing.
+    const again = await post(action, { a0: "0", a1: "0" });
+    expect(again.headers.get("Location")).toBe(`/s/x#j${answered.answerSeq}`);
+    expect((await getQuestion(db, "x", question!.id)).answers).toEqual(answered.answers);
   });
 
   it("asks for the human's own words when the status note is the question", async () => {
@@ -683,12 +682,52 @@ describe("web UI", () => {
     expect(answered.answers).toEqual([{ other: "Yes, for a year." }]);
   });
 
-  it("picks Other in app.js once the human types their own answer", async () => {
+  it("picks Other in app.js once the human types their own answer or adds an image", async () => {
     const { app } = await loggedIn();
     const js = await (await app.request("/static/app.js")).text();
-    expect(js).toContain('for (const radio of document.querySelectorAll("input[type=radio][data-other]"))');
+    const block = js.slice(js.indexOf("// Reply form:"), js.indexOf("// Side menu:"));
+    // Stand-ins for one question's radios ("Now", "Other") and the text of "Other".
+    type Listener = () => void;
+    const on = (el: { listeners: Record<string, Listener[]> }, type: string) => el.listeners[type]?.forEach((fn) => fn());
+    const make = (name: string, other?: string) => ({
+      name,
+      checked: false,
+      dataset: other ? { other } : {},
+      listeners: {} as Record<string, Listener[]>,
+      addEventListener(type: string, fn: Listener) {
+        (this.listeners[type] ??= []).push(fn);
+      },
+    });
+    const now = make("a0");
+    const other = make("a0", "o0");
+    const area = { ...make("o0"), value: "", required: false };
+    const document = {
+      querySelectorAll: (sel: string) => (sel.includes("data-other") ? [other] : sel.includes('name="a0"') ? [now, other] : []),
+      getElementById: (id: string) => (id === "o0" ? area : null),
+    };
+    new Function("document", block)(document);
+    expect(area.required).toBe(false);
+    // Blank text picks nothing; text picks "Other" and makes its answer required.
+    area.value = "  ";
+    on(area, "input");
+    expect(other.checked).toBe(false);
+    area.value = "Next week";
+    on(area, "input");
+    expect([other.checked, area.required]).toEqual([true, true]);
+    // Picking a choice instead drops the requirement.
+    other.checked = false;
+    now.checked = true;
+    on(now, "change");
+    expect(area.required).toBe(false);
+    // Adding an image fires input too (setRangeText does not), so it picks "Other" the same way.
+    const addImages = js.slice(js.indexOf("async function addImages"), js.indexOf("const hasFiles"));
+    expect(addImages).toMatch(/setRangeText\(marks\.join[^\n]*\n.*\n\s*area\.dispatchEvent\(new Event\("input", \{ bubbles: true \}\)\);/);
   });
 
+
+  // The tests have no DOM, so this checks the markup and runs the upload code with stand-ins. The event handlers (the
+  // button, pasting with and without text, dropping), the blocked submit mid-upload and no button without JS were
+  // checked by hand in Chromium.
   it("lets the status note, journal and section textareas take images", async () => {
     const { app, get, post } = await loggedIn();
     await post("/states", { title: "X", id: "x" });
@@ -739,6 +778,7 @@ describe("web UI", () => {
       dataset: { images: "x" },
       form: { dataset: {} as Record<string, string> },
       focus() {},
+      dispatchEvent() {},
       setRangeText(text: string, from: number, to: number, mode?: string) {
         this.value = this.value.slice(0, from) + text + this.value.slice(to);
         if (mode === "end") this.selectionStart = this.selectionEnd = from + text.length;

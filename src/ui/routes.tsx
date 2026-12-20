@@ -353,6 +353,9 @@ ui.get("/s/:id", async (c) => {
  * The reply to the open question: for each item its choices and an "Other" answer in the human's own words, always
  * offered; for a question without items (the status note is the question), only their own words. Every item must be
  * answered. Without JS the human picks "Other" themselves; app.js picks it once they type in its text.
+ * maxlength does not stop images inserted by app.js; an answer they push over it gets the server's error page, whose
+ * back link returns to the form with the text kept. Keeping the form on the error page would need a re-rendered form
+ * with the posted values, which no other form here does yet.
  */
 function ReplyForm(props: { stateId: string; question: Question }) {
   const { stateId, question } = props;
@@ -413,13 +416,13 @@ function ReplyForm(props: { stateId: string; question: Question }) {
 }
 
 /** The answers from the reply form, as answerQuestion takes them (it checks them against the question too). */
-export function replyAnswers(question: Question, f: Record<string, string>): QuestionAnswerInput[] {
+function replyAnswers(question: Question, f: Record<string, string>): QuestionAnswerInput[] {
   const count = Math.max(question.items.length, 1);
   return Array.from({ length: count }, (_, i) => {
     const which = count > 1 ? `question ${i + 1}` : "the question";
     const picked = f[`a${i}`] ?? "";
     const other = crlfToLf(f[`o${i}`] ?? "");
-    // Without JS, the human may write their own answer without picking "Other".
+    // The radios are required, so a browser asks for a pick; should one skip that, a written answer counts as "Other".
     if (picked === "other" || (picked === "" && other.trim())) {
       if (!other.trim()) throw badRequest(`Write your own answer to ${which}, or pick one of its choices.`);
       return { other };
@@ -474,6 +477,8 @@ ui.post("/s/:id/questions/:questionId/answer", async (c) => {
   const questionId = c.req.param("questionId");
   const f = await form(c);
   const question = await getQuestion(deps.db, id, questionId);
+  // A reply sent twice (a double tap on a slow connection) shows the recorded reply rather than an error.
+  if (question.answerSeq !== null) return c.redirect(`${stateUrl(id)}#j${question.answerSeq}`);
   const { state, previous, entry } = await answerQuestion(deps.db, id, questionId, replyAnswers(question, f), HUMAN_ACTOR);
   notifyStatusChange(deps, state, previous, HUMAN_ACTOR, publicOrigin(c));
   return c.redirect(`${stateUrl(id)}#j${entry.seq}`);

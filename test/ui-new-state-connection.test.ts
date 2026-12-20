@@ -36,7 +36,7 @@ describe("new-state form", () => {
     expect(res.status).toBe(302);
     expect(res.headers.get("Location")).toBe("/s/p2/connections?done=connect-failed&other=p1#connect");
     const page = await (await ctx.app.request("/s/p2/connections?done=connect-failed&other=p1", { headers: { Cookie: cookie } })).text();
-    expect(page).toContain("Created the state, but could not connect it");
+    expect(page).toContain("Created the state, but could not connect it, and the descriptions you wrote were not saved.");
     expect(page).toContain('<input type="hidden" name="other" value="p1"');
   });
 });

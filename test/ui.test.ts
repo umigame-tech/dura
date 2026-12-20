@@ -1037,14 +1037,15 @@ describe("web UI", () => {
     const title = { value: "", addEventListener: listen("title") };
     const swap = { addEventListener: listen("swap") };
     const swapRow = { hidden: true };
-    const mine = { value: "The previous state", required: false };
-    const theirs = { value: "The next state", required: false };
+    const mine = { value: "The previous state", required: false, addEventListener: listen("mine") };
+    const theirs = { value: "The next state", required: false, addEventListener: listen("theirs") };
+    const details = { open: false };
     const options = { none: { value: "", dataset: {} }, p1: { value: "p1", dataset: { title: "Phase 1" } } };
     const form = {
       querySelector: (sel: string) => (sel.includes("title") ? title : sel.includes("swap-row") ? swapRow : sel.includes("swap") ? swap : null),
       querySelectorAll: (sel: string) => (sel.includes("label") ? labels : sel.includes("description") ? [mine, theirs] : []),
     };
-    const select = { form, selectedOptions: [options.none], addEventListener: listen("select") };
+    const select = { form, selectedOptions: [options.none], addEventListener: listen("select"), closest: () => details };
     // The stand-ins answer by the selector, so check that every selector the block uses matches the form's markup.
     await post("/states", { title: "Phase 1", id: "p1" });
     const html = await (await get("/")).text();
@@ -1055,7 +1056,9 @@ describe("web UI", () => {
       if (attr) expect(html).toContain(`${attr}=`);
       else expect(sel).toBe("input[name=title]");
     }
-    expect(html).toContain('<input id="title" name="title"');
+    expect(html).toMatch(/<input [^>]*name="title"/);
+    // The block takes the first two descriptions as this side's and the other side's.
+    expect(html.match(/<textarea name="(?:description|otherDescription)"[^>]*data-connect-description=/g)).toHaveLength(2);
     new Function("document", block)({ querySelector: () => select });
     expect(swapRow.hidden).toBe(false);
     expect(labels.map((l) => l.textContent)).toEqual(["the new state", "the chosen state"]);
@@ -1067,6 +1070,9 @@ describe("web UI", () => {
     expect(labels.map((l) => l.textContent)).toEqual(["“Phase 2”", "“Phase 1”"]);
     // Choosing a state makes the descriptions required; "Do not connect" does not.
     expect([mine.required, theirs.required]).toEqual([true, true]);
+    // A blank required description opens the section, so the browser can point at it.
+    on("theirs:invalid");
+    expect(details.open).toBe(true);
     on("swap:click");
     expect([mine.value, theirs.value]).toEqual(["The next state", "The previous state"]);
   });

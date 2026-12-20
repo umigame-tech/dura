@@ -434,6 +434,8 @@ if (connectSelect) {
   };
   connectSelect.addEventListener("change", sync);
   if (titleInput) titleInput.addEventListener("input", sync);
+  // A blank required description inside the closed section could not be shown to the human: open the section first.
+  for (const area of [mine, theirs]) area.addEventListener("invalid", () => { connectSelect.closest("details").open = true; });
   sync();
   const swap = form.querySelector("[data-connect-swap]");
   form.querySelector("[data-connect-swap-row]").hidden = false;

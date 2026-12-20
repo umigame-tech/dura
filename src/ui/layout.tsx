@@ -5,8 +5,11 @@ import { lineDiff, renderMarkdown } from "../lib/markdown";
 import { ASSET_VERSION } from "../routes/assets";
 
 // The only inline script. The Content-Security-Policy (src/app.ts) allows it by this hash; the tests check that it matches.
-export const INLINE_SCRIPT = 'document.documentElement.classList.add("js")';
-export const INLINE_SCRIPT_SHA256 = "qOhFsq0QMV2REqNwk5hGH5bZE9SkX6gt6yeyKdYPv+U=";
+// If app.js has not set up the menu by the load event (it failed to load or threw), it drops the "js" class again,
+// so the menu falls back to the layout without JS instead of staying hidden with a toggle that does nothing.
+export const INLINE_SCRIPT =
+  'document.documentElement.classList.add("js");addEventListener("load",function(){if(!window.duraNavReady)document.documentElement.classList.remove("js")})';
+export const INLINE_SCRIPT_SHA256 = "zyIqZOiXAZstNNotXrjj5fEwQkIREbMY+ulQYaCzbLg=";
 
 export function Layout(props: { title: string; loggedIn?: boolean; path?: string; navCollapsed?: boolean; children: Child }) {
   const inSettings = props.path === "/settings" || Boolean(props.path?.startsWith("/settings/"));

@@ -43,6 +43,9 @@ body.nav-collapsed .side { display: none; }
 html.js header.top .nav-toggle { display: inline-flex; }
 @media (max-width: 760px) {
   html.js .side, html.js body.nav-collapsed .side { display: flex; position: fixed; top: 0; bottom: 0; left: 0; z-index: 20; width: 240px; transform: translateX(-100%); visibility: hidden; transition: transform 0.2s ease, visibility 0s 0.2s; }
+  /* The toggle stays above the open overlay, at the top of the menu, so focus never lands on a hidden control. */
+  html.js .side { padding-top: 60px; }
+  html.js body.nav-open header.top .nav-toggle { position: relative; z-index: 30; }
   html.js body.nav-open .side { transform: none; visibility: visible; transition: transform 0.2s ease; box-shadow: 0 0 24px rgb(0 0 0 / 0.2); }
   body.nav-open .nav-backdrop { display: block; position: fixed; inset: 0; z-index: 10; background: rgb(0 0 0 / 0.35); }
 }
@@ -284,6 +287,8 @@ if (navToggle) {
   });
   document.querySelector("[data-nav-close]").addEventListener("click", () => setOpen(false));
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && isOpen()) setOpen(false); });
+  // Tells the inline script in the layout that the menu works, so it keeps the "js" class.
+  window.duraNavReady = true;
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

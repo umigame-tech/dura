@@ -217,6 +217,8 @@ curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" \
 | セクションを全文で書き込む | `dura section put plan --version 3 < plan.md`（新規作成は `--version` なし） |
 | status を変える | `dura status waiting --note "CLI の名前はどちらにしますか？"` |
 | タイトルを変える | `dura title "検索の書き直し（第 2 期）"` |
+| 画像をアップロードする（スクリーンショットなど。表示用の Markdown が標準出力に出る） | `dura image put shot.png --alt "設定画面"` |
+| Markdown の `![...](/api/states/<state>/images/<imageId>)` の画像を見る | `dura image get <imageId> -o shot.png` |
 | 読める State の一覧 | `dura list` |
 | State を作る（ユーザーに確認してから） | `dura create --id search --title "検索の書き直し" --section goal=goal.md`（`--section` は繰り返せる） |
 | セクションの過去の版を読む（新しい順） | `dura section revisions tasks`（既定 20 件。続きは出力の `before`） |
@@ -263,6 +265,8 @@ dura は `POST $DURA_URL/mcp` で MCP サーバー（Streamable HTTP）を提供
 | `put_summary` | `dura summary put` | `state`, `content`, `coveredThroughSeq`, `version`（新規作成は省略） |
 | `list_summary_revisions` | `dura summary revisions` | `state`, `before`, `limit`, `maxChars` |
 | `append_journal` | `dura log` | `state`, `body`, `kind` |
+| `upload_image` | `dura image put` | `state`, `data`（base64）, `alt` |
+| `get_image` | `dura image get` | `state`, `imageId` |
 | `set_status` | `dura status` | `state`, `status`, `note` |
 | `set_title` | `dura title` | `state`, `title` |
 

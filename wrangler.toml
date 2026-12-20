@@ -13,3 +13,9 @@ migrations_dir = "drizzle"
 # Secrets: `npx wrangler secret put DURA_SETUP_TOKEN`
 # [vars]
 # DURA_NAME = "dura"
+
+# Images. Wrangler creates the bucket on the first deploy if it does not exist yet
+# (or create it yourself: `npx wrangler r2 bucket create dura-images`).
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "dura-images"

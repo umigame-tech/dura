@@ -3,6 +3,7 @@ import { publicOrigin } from "../auth";
 import type { StateStatus } from "../db/schema";
 import type { AppEnv } from "../env";
 import { guideMarkdown } from "../guide";
+import { getImage, imageMarkdown, imagePath, uploadImage, type Image } from "../images";
 import { ApiError, badRequest } from "../lib/errors";
 import { notifyStatusChange } from "../notify";
 import { registerOperations, type Handlers, type Input } from "../ops/http";
@@ -150,6 +151,19 @@ function revisionsMarkdown(
       ? `\n---\n\nOlder versions before ${nextBefore} are not shown. Continue with before=${nextBefore}.\n`
       : "";
   return `# ${what}: ${revisions.length} version${revisions.length === 1 ? "" : "s"}, newest first\n\n${parts.join("\n")}${more}`;
+}
+
+function imageJson(image: Image, alt?: string) {
+  return {
+    id: image.id,
+    stateId: image.stateId,
+    contentType: image.contentType,
+    size: image.size,
+    createdBy: image.createdBy,
+    createdAt: image.createdAt,
+    url: imagePath(image.stateId, image.id),
+    markdown: imageMarkdown(image, alt),
+  };
 }
 
 const str = (input: Input, key: string) => input[key] as string;
@@ -340,6 +354,24 @@ const handlers: Handlers = {
     const entry = await getJournalEntry(c.get("deps").db, id, input.seq as number);
     if (wantsMarkdown(c)) return markdown(c, `${journalEntryMarkdown(id, entry)}\n`);
     return c.json({ entry: journalJson(entry) });
+  },
+
+  uploadImage: async (c, input, actor) => {
+    const { db, images } = c.get("deps");
+    const image = await uploadImage(db, images, str(input, "id"), input.data as Uint8Array, actor.name);
+    return c.json({ image: imageJson(image, optStr(input, "alt")) }, 201);
+  },
+
+  getImage: async (c, input) => {
+    const { db, images } = c.get("deps");
+    const { image, data } = await getImage(db, images, str(input, "id"), str(input, "imageId"));
+    // An image never changes under its id, but the browser must not keep it in a shared cache: it needs the token.
+    return c.body(data as Uint8Array<ArrayBuffer>, 200, {
+      "Content-Type": image.contentType,
+      "Content-Length": String(data.byteLength),
+      "Cache-Control": "private, max-age=31536000, immutable",
+      "Content-Disposition": "inline",
+    });
   },
 
   appendJournal: async (c, input, actor) => {

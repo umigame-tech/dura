@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { version } from "../package.json";
 import { parseMarkdownError, versionFromEtag, writtenMessage } from "../../src/ops/messages";
-import { cliCommands, fillPath, flagOf, ifMatchHeader, isSummaryOperation, jsonBody, operations, queryString, RESUME, type Operation, type OperationId, type Param } from "../../src/ops/spec";
+import { cliCommands, fillPath, flagOf, ifMatchHeader, isSummaryOperation, operations, queryString, requestBody, RESUME, type Operation, type OperationId, type Param } from "../../src/ops/spec";
 
 /** Everything the CLI touches outside itself, so tests can run it against an in-process app. */
 export interface Io {
@@ -9,6 +9,10 @@ export interface Io {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   readStdin: () => Promise<string>;
   readFile: (path: string) => Promise<string>;
+  /** Reads a file as bytes (`dura image put`). */
+  readBytes?: (path: string) => Promise<Uint8Array>;
+  /** Writes bytes to a file, or to stdout for "-" (`dura image get -o`). */
+  writeBytes?: (path: string, data: Uint8Array) => Promise<void>;
   stdout: (text: string) => void;
   stderr: (text: string) => void;
 }
@@ -54,22 +58,23 @@ class Client {
     private readonly io: Io,
   ) {}
 
-  async request(method: string, path: string, init: { body?: string; headers?: Record<string, string> } = {}) {
+  async request(method: string, path: string, init: { body?: string | Uint8Array; headers?: Record<string, string>; binary?: boolean } = {}) {
     const url = `${this.config.url}/api${path}`;
     let res: Response;
     try {
       res = await this.io.fetch(url, {
         method,
-        body: init.body,
+        body: init.body as BodyInit | undefined,
         headers: { ...(this.config.token ? { Authorization: `Bearer ${this.config.token}` } : {}), ...init.headers },
       });
     } catch (err) {
       const cause = err instanceof Error ? ((err.cause as Error | undefined)?.message ?? err.message) : String(err);
       throw new CliError(`Could not reach ${this.config.url}: ${cause}`);
     }
+    if (init.binary && res.ok) return { res, text: "", bytes: new Uint8Array(await res.arrayBuffer()) };
     const text = await res.text();
     if (!res.ok) throw new ResponseError(res.status, parseError(res.status, text));
-    return { res, text };
+    return { res, text, bytes: undefined };
   }
 }
 
@@ -182,6 +187,7 @@ const GLOBAL_OPTIONS = {
   "token-file": { type: "string" },
   "token-stdin": { type: "boolean" },
   file: { type: "string" },
+  output: { type: "string", short: "o" },
   json: { type: "boolean" },
   help: { type: "boolean", short: "h" },
   "cli-version": { type: "boolean", short: "V" },
@@ -217,6 +223,8 @@ function optionHelp(): string {
   }
   const fileCommands = COMMANDS.filter((c) => c.stdin).map((c) => c.name);
   text += line("    --file <path>", `${fileCommands.join(" / ")}: read the body from a file`);
+  const outputCommands = COMMANDS.filter((c) => c.op.response === "bytes").map((c) => c.name);
+  text += line("-o, --output <path>", `${outputCommands.join(" / ")}: write the bytes to this file (- for stdout)`);
   return text;
 }
 
@@ -289,6 +297,12 @@ function convert(p: Param, raw: string): string | number {
 
 /** How a command shows a read whose headers matter (never with --json). Writes are reported by writtenMessage. */
 const OUTPUT: Partial<Record<OperationId, (r: { res: Response; text: string }, io: Io, print: (text: string) => void) => void>> = {
+  // The Markdown goes to stdout, so `dura image put shot.png >> report.md` works; the report goes to stderr.
+  uploadImage: ({ text }, io, print) => {
+    const { image } = JSON.parse(text);
+    print(image.markdown);
+    io.stderr(`Uploaded image ${image.id} (${image.contentType}, ${image.size} bytes).\n`);
+  },
   getSection: ({ res, text }, io) => {
     io.stdout(text);
     io.stderr(`version: ${versionFromEtag(res.headers.get("ETag"))}\n`);
@@ -336,6 +350,11 @@ export async function run(argv: string[], io: Io): Promise<number> {
     if (unknown) throw new CliError(`\`dura ${cmd.usage}\` does not take --${unknown}.`);
     if (str("file") !== undefined && !cmd.stdin) throw new CliError(`\`dura ${cmd.usage}\` does not take --file.`);
     if (opts.json && op.markdown === "only") throw new CliError(`${cmd.name} is only available as Markdown; drop --json.`);
+    if (str("output") !== undefined && op.response !== "bytes") throw new CliError(`\`dura ${cmd.usage}\` does not take --output.`);
+    if (op.response === "bytes") {
+      if (opts.json) throw new CliError(`${cmd.name} writes binary data; drop --json.`);
+      if (!str("output")) throw new CliError(`${cmd.name} needs -o <path> (or -o - for stdout).`);
+    }
 
     if (str("token-file") !== undefined && opts["token-stdin"]) {
       throw new CliError("Pass either --token-file or --token-stdin, not both.");
@@ -375,6 +394,12 @@ export async function run(argv: string[], io: Io): Promise<number> {
         // The shell already split the words; quote an argument with spaces so it stays one phrase.
         const joined = p.cli.join === "phrases" ? words.map((w) => (/\s/.test(w) && !w.includes('"') ? `"${w}"` : w)) : words;
         v = words.length > 0 ? joined.join(" ") : undefined;
+      } else if (p.cli?.path) {
+        const path = args[cmd.positionals.indexOf(p)];
+        if (path !== undefined) {
+          if (!io.readBytes) throw new CliError("This build of the CLI cannot read files as bytes.");
+          v = await io.readBytes(path);
+        }
       } else if (p.cli?.positional) {
         const raw = args[cmd.positionals.indexOf(p)];
         v = raw === undefined ? undefined : convert(p, raw);
@@ -406,16 +431,25 @@ export async function run(argv: string[], io: Io): Promise<number> {
     }
     if (op.anyOf && op.anyOf.every((n) => values[n] === undefined)) throw new CliError(`Pass ${names(op.anyOf).join(", ")}, or both.`);
 
-    const payload = jsonBody(op, values);
+    const payload = requestBody(op, values);
     const headers = {
       ...(op.markdown === "yes" && !opts.json ? MD : {}),
-      ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(payload !== undefined ? { "Content-Type": payload.contentType } : {}),
       ...ifMatchHeader(op, values),
     };
     const res = await client.request(op.method, `${fillPath(op, values as Record<string, string | number>)}${queryString(op, values)}`, {
-      body: payload,
+      body: payload?.body,
       headers,
+      binary: op.response === "bytes",
     });
+    if (res.bytes) {
+      const output = str("output")!;
+      if (!io.writeBytes) throw new CliError("This build of the CLI cannot write binary data.");
+      await io.writeBytes(output, res.bytes);
+      const type = res.res.headers.get("Content-Type") ?? "unknown type";
+      io.stderr(`Wrote ${res.bytes.byteLength} bytes (${type}) to ${output === "-" ? "stdout" : output}.\n`);
+      return 0;
+    }
     const print = (text: string) => io.stdout(text.endsWith("\n") ? text : `${text}\n`);
     const output = opts.json ? undefined : OUTPUT[cmd.id];
     const written = opts.json ? undefined : writtenMessage(cmd.id, res.text, values);

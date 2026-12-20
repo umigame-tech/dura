@@ -12,6 +12,8 @@ const WRITTEN: Record<string, (json: any, input: Record<string, unknown>) => str
   putSummary: ({ summary }) =>
     `Wrote the journal summary (version ${summary.version}, covers the journal through #${summary.coveredThroughSeq}).`,
   appendJournal: ({ entry }) => `Appended ${entry.kind} #${entry.seq}.`,
+  uploadImage: ({ image }) =>
+    `Uploaded image ${image.id} (${image.contentType}, ${image.size} bytes). Show it in Markdown with: ${image.markdown}`,
   updateState: ({ state }, input) =>
     input.status === undefined && input.title !== undefined
       ? `Title of ${state.id} is now ${JSON.stringify(state.title)}.`

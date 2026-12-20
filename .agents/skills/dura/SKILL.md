@@ -191,7 +191,7 @@ curl -sS -H "$AUTH" -H "Accept: text/markdown" "$DURA_URL/api/states/$S/journal/
 ### status を変える
 
 - 人間の判断が必要で止まるとき: `waiting` にし、`statusNote` に質問を具体的に書く。選択肢を示せるときは `questions` で問いと選択肢を渡す（各問いの答えは選択肢か自由記述）。レスポンスに質問の ID が返る。
-- 返信を待つとき: 質問の ID で待つ。CLI が使えるなら `dura wait <questionId>` をバックグラウンドで実行する（10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了コード 0 で終わる。待っている間はモデルが動かず、ターンを使わない。通信エラーが連続 30 回（約 5 分）続くと終了コード 2 で終わるので、そのときは `dura question` で確かめてから待ち直す）。MCP だけなら `wait_for_answer` を呼び、未回答ならもう一度呼ぶ。答えが来たら status は `active` に戻っているので、答えに従って作業を続ける。
+- 返信を待つとき: 質問の ID で待つ。CLI が使えるなら `dura wait <questionId>` をバックグラウンドで実行する（10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了コード 0 で終わる。待っている間はモデルが動かず、ターンを使わない。通信エラーや 5xx が連続 30 回（約 5 分）続くとエラー（終了コード 1 か 2）で終わるので、そのときは `dura question` で確かめてから待ち直す）。MCP だけなら `wait_for_answer` を呼び、未回答ならもう一度呼ぶ。答えが来たら status は `active` に戻っているので、答えに従って作業を続ける。
 - `closed`（人間が status を変えた、または新しい質問に置き換わった）が返ったら、その質問を待つのをやめて State を読み直す（`dura show`）。新しい質問が開いていればその ID で待ち直し、そうでなければ status note と未読のジャーナルを読んで判断する。
 - `expired`（CLI は質問から 12 時間、MCP は 60 分）が返ったら待つのをやめ、セッションを終える。期限切れのときはサーバーが status note に追記し、status は `waiting` のまま残る。人間があとで返信すれば、次のセッションがジャーナルの `decision` を読んで再開する。
 - `goal` の完了条件をすべて満たしたとき: `completed` にし、`statusNote` に要約を書く。
@@ -231,7 +231,7 @@ jq -n '{status: "waiting", statusNote: "2 点決めてください。",
 | セクションを部分置換する | `dura section replace tasks --version 7 --old "- [ ] CI" --new "- [x] CI"` |
 | セクションを全文で書き込む | `dura section put plan --version 3 < plan.md`（新規作成は `--version` なし） |
 | status を変える | `dura status waiting --note "CLI の名前はどちらにしますか？"`（選択肢つきの問いは `--questions q.json`、`-` で stdin） |
-| 質問の返信を待つ（バックグラウンドで実行。答えが来たら終了コード 0、期限切れ・closed なら 3。通信エラーは 10 秒ごとに再試行し、連続 30 回で終了コード 2） | `dura wait <questionId>` |
+| 質問の返信を待つ（バックグラウンドで実行。答えが来たら終了コード 0、期限切れ・closed なら 3。通信エラーは 10 秒ごとに再試行し、連続 30 回でエラー終了） | `dura wait <questionId>` |
 | 質問と答えをすぐ読む | `dura question <questionId>` |
 | タイトルを変える | `dura title "検索の書き直し（第 2 期）"` |
 | Connection（関連する State）の一覧 | `dura connections` |

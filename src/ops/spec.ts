@@ -30,8 +30,8 @@ export const QUESTION_LIMITS = { items: 10, options: 10, text: 2000, label: 200,
  * How agents wait for the human's reply. The server judges the deadline from when the question was asked:
  * `dura wait` (waiter cli) polls every cliIntervalSeconds for up to cliHours, and MCP's wait_for_answer (waiter mcp)
  * holds each call for up to maxSeconds, for up to mcpMinutes in all, since every call makes the model read its context again.
+ * `dura wait` gives up after cliFailures transient failures in a row (an unreachable server, a 5xx or a 429).
  */
-/** cliFailures: how many failed requests in a row `dura wait` tolerates (cliIntervalSeconds apart) before it exits 2. */
 export const WAIT = { maxSeconds: 50, cliIntervalSeconds: 10, cliHours: 12, mcpMinutes: 60, cliFailures: 30 } as const;
 
 /** The limit of each description of a connection, checked by the server. */

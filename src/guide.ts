@@ -220,6 +220,8 @@ and version before retrying. The CLI prints a next-step hint when a request fail
 \`403 forbidden\` means it lacks permission for the operation or state.
 
 REST error responses are JSON: \`{"error": {"code": "...", "message": "..."}}\`. The message says what to do next.
+When Markdown is asked for (\`Accept: text/markdown\` or \`text/plain\`, or \`?format=md\`), errors are one line of text instead:
+\`Error (<code>): <message>\`.
 
 ## Suggested loop
 
@@ -236,7 +238,7 @@ REST error responses are JSON: \`{"error": {"code": "...", "message": "..."}}\`.
 ## API reference
 
 The CLI is a client of this REST API. Direct HTTP requests use
-\`Authorization: Bearer $DURA_TOKEN\`. The guide endpoint is public.
+\`Authorization: Bearer $DURA_TOKEN\`. The guide endpoint is public: it ignores the Authorization header.
 
 ### Read with HTTP
 

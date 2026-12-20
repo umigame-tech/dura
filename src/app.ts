@@ -8,7 +8,7 @@ import { publicOrigin, resolveActor } from "./auth";
 import type { AppEnv, Deps } from "./env";
 import { ApiError } from "./lib/errors";
 import { handleMcp } from "./mcp";
-import { api } from "./routes/api";
+import { api, wantsMarkdown } from "./routes/api";
 import { assets } from "./routes/assets";
 import { authRoutes } from "./routes/webauthn";
 import { errorPage, INLINE_SCRIPT_SHA256 } from "./ui/layout";
@@ -64,10 +64,7 @@ export function createApp(deps: Deps) {
       // page as its answer (a 200), so it gets the 401 and its JSON.
       if (!isApi && err.status === 401 && wantsHtml(c)) return c.redirect("/login");
       if (!isApi && wantsHtml(c)) return htmlError(c, err.status, err.code, err.message);
-      if (/text\/(markdown|plain)/.test(c.req.header("Accept") ?? "")) {
-        return c.text(`Error (${err.code}): ${err.message}\n`, err.status);
-      }
-      return c.json({ error: { code: err.code, message: err.message, ...err.details } }, err.status);
+      return errorResponse(c, err.status, err.code, err.message, err.details);
     }
     if (err instanceof HTTPException) {
       // e.g. the CSRF check's 403 for a form post from another origin.
@@ -78,7 +75,7 @@ export function createApp(deps: Deps) {
     }
     console.error(err);
     if (!isApiPath(c.req.path) && wantsHtml(c)) return htmlError(c, 500, "internal", "Internal server error.");
-    return c.json({ error: { code: "internal", message: "Internal server error." } }, 500);
+    return errorResponse(c, 500, "internal", "Internal server error.");
   });
 
   app.notFound((c) => {
@@ -88,6 +85,8 @@ export function createApp(deps: Deps) {
 
   // API: bearer tokens (agents) or the browser session (web UI).
   app.use("/api/*", async (c, next) => {
+    // The guide is public: a stale or malformed Authorization header must not turn it into a 401.
+    if (c.req.path === "/api/guide") return next();
     const actor = await resolveActor(c);
     // Cookie-authenticated writes must come from our own pages.
     if (actor?.type === "owner" && !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !c.req.header("Authorization")) {
@@ -118,6 +117,18 @@ export function createApp(deps: Deps) {
   app.route("/", ui);
 
   return app;
+}
+
+/** An error as JSON, or as one line of text when Markdown was asked for (the same choice as a successful response). */
+function errorResponse(
+  c: Context<AppEnv>,
+  status: ContentfulStatusCode,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+) {
+  if (wantsMarkdown(c)) return c.text(`Error (${code}): ${message}\n`, status);
+  return c.json({ error: { code, message, ...details } }, status);
 }
 
 const isApiPath = (path: string) => path.startsWith("/api/") || path.startsWith("/auth/") || path === "/mcp";

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { sql } from "drizzle-orm";
+import { describe, expect, it, vi } from "vitest";
 import { setup } from "./helpers";
 
 describe("states", () => {
@@ -194,6 +195,39 @@ describe("markdown state view", () => {
     const res = await call(null, "GET", "/api/guide");
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("If-Match");
+  });
+
+  it("serves the guide even with an invalid or malformed Authorization header", async () => {
+    const { call } = await setup();
+    expect((await call("not-a-token", "GET", "/api/guide")).status).toBe(200);
+    expect((await call(null, "GET", "/api/guide", undefined, { Authorization: "Basic xyz" })).status).toBe(200);
+    // Other endpoints still reject the same token.
+    expect((await call("not-a-token", "GET", "/api/states")).status).toBe(401);
+  });
+
+  it("returns errors as one line of text when Markdown is requested, as Accept or ?format=md", async () => {
+    const { call, tokenFor, db } = await setup();
+    const res = await call(null, "GET", "/api/states", undefined, { Accept: "text/markdown" });
+    expect(res.status).toBe(401);
+    expect(await res.text()).toMatch(/^Error \(unauthorized\): /);
+    const t = await tokenFor("agent");
+    const missing = await call(t, "GET", "/api/states/nope?format=md");
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toMatch(/^Error \(not_found\): /);
+    expect((await (await call(t, "GET", "/api/states/nope")).json()).error.code).toBe("not_found");
+
+    // An unexpected error too.
+    await call(t, "POST", "/api/states", { id: "s", title: "S" });
+    db.run(sql`DROP TABLE journal_entries`);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const broken = await call(t, "GET", "/api/states/s", undefined, { Accept: "text/markdown" });
+      expect(broken.status).toBe(500);
+      expect(await broken.text()).toBe("Error (internal): Internal server error.\n");
+      expect((await (await call(t, "GET", "/api/states/s")).json()).error.code).toBe("internal");
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
 

@@ -152,6 +152,28 @@ export interface QuestionItem {
 /** The option chosen (its index and label), or the free text given as "Other". */
 export type QuestionAnswer = { choice: number; label: string } | { other: string };
 
+// An undirected link between two states, at most one per pair. stateA < stateB (by id), so the pair has one row.
+// Each side has its own description: descriptionFromA says what B is to A, descriptionFromB what A is to B,
+// and each state shows only its own side.
+export const connections = sqliteTable(
+  "connections",
+  {
+    stateA: text("state_a")
+      .notNull()
+      .references(() => states.id, { onDelete: "cascade" }),
+    stateB: text("state_b")
+      .notNull()
+      .references(() => states.id, { onDelete: "cascade" }),
+    descriptionFromA: text("description_from_a").notNull(),
+    descriptionFromB: text("description_from_b").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull().default(now),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: text("updated_at").notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.stateA, t.stateB] }), index("connections_state_b_idx").on(t.stateB)],
+);
+
 // Named bearer tokens for agents. Only the SHA-256 hash of the secret is stored.
 export const tokens = sqliteTable(
   "tokens",

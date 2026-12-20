@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import type { DB } from "../src/db";
 import * as schema from "../src/db/schema";
+import { createConnection, deleteConnection, listConnections, updateConnection } from "../src/connections";
 import { answerQuestion, getQuestion, readQuestion } from "../src/questions";
 import { deleteImage, getImage, listImages, r2ImageStore, uploadImage } from "../src/images";
 import {
@@ -265,5 +266,20 @@ describe("atomic writes on D1", () => {
     expect(await count("images", "img")).toBe(0);
     expect(await proxy.env.IMAGES.head(`img/${image.id}`)).toBeNull();
     await expect(deleteImage(db, store, "img", image.id)).rejects.toMatchObject({ code: "image_not_found" });
+  });
+  it("keeps one connection per pair and shows each side to its own state", async () => {
+    await createState(db, { id: "conn-a", title: "A" }, "me");
+    await createState(db, { id: "conn-b", title: "B" }, "me");
+    await createConnection(db, "conn-b", { other: "conn-a", description: "A, seen from B", otherDescription: "B, seen from A" }, "me");
+    await expect(
+      createConnection(db, "conn-a", { other: "conn-b", description: "x", otherDescription: "y" }, "me"),
+    ).rejects.toMatchObject({ code: "already_exists" });
+    expect((await listConnections(db, "conn-a")).map((c) => [c.other.id, c.description])).toEqual([["conn-b", "B, seen from A"]]);
+    expect((await listConnections(db, "conn-b")).map((c) => [c.other.id, c.description])).toEqual([["conn-a", "A, seen from B"]]);
+    const updated = await updateConnection(db, "conn-a", "conn-b", { otherDescription: "Changed" }, "me");
+    expect(updated).toMatchObject({ description: "B, seen from A", otherDescription: "Changed" });
+    await deleteConnection(db, "conn-b", "conn-a");
+    expect(await listConnections(db, "conn-a")).toEqual([]);
+    await expect(deleteConnection(db, "conn-a", "conn-b")).rejects.toMatchObject({ code: "not_found" });
   });
 });

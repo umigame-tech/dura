@@ -14,6 +14,7 @@ import {
 import { ApiError, badRequest, isNotNullViolation, isUniqueViolation, notFound } from "./lib/errors";
 import { ID_PATTERN, nowIso, SECTION_NAME_PATTERN, slugify } from "./lib/util";
 import { JOURNAL_LIMIT, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
+import { connectionsMarkdown, type Connection } from "./connections";
 import { newQuestionId, parseQuestionItems, questionItemsMarkdown, type Question } from "./questions";
 
 export type State = typeof states.$inferSelect;
@@ -814,12 +815,15 @@ export function renderStateMarkdown(
   maxChars?: number,
   latestSeq?: number,
   question?: Question,
+  connections: Connection[] = [],
 ): string {
   const lines: string[] = [];
   lines.push(`# ${state.title}`, "");
   lines.push(`- id: ${state.id}`);
   lines.push(`- status: ${state.status}`);
   lines.push(`- updated: ${state.updatedAt}`);
+  // Right after the status, before the sections: what other states this one relates to (only this state's side).
+  if (connections.length > 0) lines.push("", "## Connections", "", connectionsMarkdown(connections).trimEnd());
   if (state.statusNote) lines.push("", "## Status note", "", state.statusNote.trim());
   if (question) {
     lines.push("", `## Open question ${question.id}`, "");

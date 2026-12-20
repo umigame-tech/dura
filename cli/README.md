@@ -35,6 +35,10 @@ dura status waiting --note "Two things" --questions q.json  Questions with choic
 dura wait <questionId>                      Wait for the reply (polls every 10 s, expires 12 h after the question; exit 0 answered, 3 expired or closed, 1 or 2 on errors; run it in the background)
 dura question <questionId>                  Print a question and its answers at once
 dura title "Rewrite search (phase 2)"       Change the title of the state
+dura connections                            The connections of the state: each other state and what it is to this one
+dura connect phase-2 --description "The previous phase" --other-description "The next phase"  Connect to another state (one description per side)
+dura connection edit phase-2 --description "Phase 2: the API design"  Change a description (--description and/or --other-description)
+dura disconnect phase-2                     Remove the connection
 dura image put shot.png --alt "Settings"    Upload an image; prints the Markdown that shows it
 dura image get <imageId> -o shot.png        Save an image (-o - for stdout)
 dura create --id search --title "Rewrite search" --section goal=goal.md  Create a state (--section repeats)

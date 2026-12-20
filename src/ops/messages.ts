@@ -14,6 +14,9 @@ const WRITTEN: Record<string, (json: any, input: Record<string, unknown>) => str
   appendJournal: ({ entry }) => `Appended ${entry.kind} #${entry.seq}.`,
   uploadImage: ({ image }) =>
     `Uploaded image ${image.id} (${image.contentType}, ${image.size} bytes). Show it in Markdown with: ${image.markdown}`,
+  createConnection: ({ connection }) => `Connected ${connection.stateId} and ${connection.other.id}.`,
+  updateConnection: ({ connection }) => `Updated the connection between ${connection.stateId} and ${connection.other.id}.`,
+  deleteConnection: ({ deleted }) => `Removed the connection between ${deleted.stateId} and ${deleted.other}.`,
   updateState: ({ state, question }, input) =>
     input.status === undefined && input.title !== undefined
       ? `Title of ${state.id} is now ${JSON.stringify(state.title)}.`

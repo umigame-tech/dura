@@ -65,6 +65,12 @@ A **state** has a status and two kinds of content:
   in the web UI to the status note, journal entries and sections, and only the human can delete an image
   uploaded by mistake (from the state's Images page); agents cannot delete images.
 
+- **Connections** link two states, e.g. the phases of a long project, with no direction and at most one per pair.
+  Each has two descriptions, one for each side: what the other state is to this one, and what this one is to it.
+  A state shows only its own side, and \`dura show\` lists the connections right after the status, before the sections.
+  A connection to a state your token cannot read is not shown. Only a token that can write both states can create,
+  change or remove one.
+
 Status is one of \`active\`, \`waiting\`, \`completed\`, \`abandoned\`.
 Changing it to \`waiting\` or \`completed\` notifies the human.
 
@@ -100,6 +106,8 @@ journal entry after the summary, then past entries only as needed.
 
 Read the goal, plan and tasks before choosing work. If status is \`waiting\`, read the status
 note and the open question, and obtain the human's decision before resuming.
+Read a connected state (\`dura show --state <id>\`) only when it matters to your work: the list
+tells what each one is to this state, so you need not read them all.
 
 Start every new session from the summary's covered seq (or 0), not from a seq you remember from
 an earlier session: the context of that session is gone, and only the summary carries it forward.
@@ -229,6 +237,16 @@ To look at an image that Markdown shows as \`![...](/api/states/<state>/images/<
 save it by its id (\`-o -\` writes it to stdout):
 
     dura image get <imageId> -o image.png
+
+Connect the state to a related one (after asking the human), with a description for each side, and list,
+change or remove connections. \`connection edit\` takes \`--description\` and/or \`--other-description\`,
+both seen from the state given by \`--state\` / \`DURA_STATE\`:
+
+    dura connect search-v1 --description "The previous phase: why the index is built this way" \\
+      --other-description "The next phase: the rewrite"
+    dura connections
+    dura connection edit search-v1 --description "Phase 1: the original index design"
+    dura disconnect search-v1
 
 If the state does not exist, confirm its title and goal with the human, then create it
 (with a token permitted to create states; \`--section\` repeats and reads each file):
@@ -380,6 +398,16 @@ returned \`image.markdown\`), and download one by its id:
       --data-binary @screenshot.png "$DURA_URL/api/states/$DURA_STATE/images?alt=Settings%20page"
     curl -sS -H "Authorization: Bearer $DURA_TOKEN" -o image.png \\
       "$DURA_URL/api/states/$DURA_STATE/images/<imageId>"
+
+Connect two states (the token must be able to write both). \`description\` is what the other state is to the
+one in the path, \`otherDescription\` what that one is to the other; PATCH changes either, DELETE removes it:
+
+    curl -sS -X POST -H "Authorization: Bearer $DURA_TOKEN" -H "Content-Type: application/json" \\
+      -d '{"other": "search-v1", "description": "The previous phase", "otherDescription": "The next phase"}' \\
+      "$DURA_URL/api/states/$DURA_STATE/connections"
+    curl -sS -X PATCH -H "Authorization: Bearer $DURA_TOKEN" -H "Content-Type: application/json" \\
+      -d '{"description": "Phase 1: the original index design"}' "$DURA_URL/api/states/$DURA_STATE/connections/search-v1"
+    curl -sS -X DELETE -H "Authorization: Bearer $DURA_TOKEN" "$DURA_URL/api/states/$DURA_STATE/connections/search-v1"
 
 After confirming the title and goal with the human, create a new state
 (only with a token that is not limited to specific states):

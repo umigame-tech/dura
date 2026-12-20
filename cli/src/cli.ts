@@ -227,7 +227,7 @@ function optionHelp(): string {
       byFlag.set(flag, entry);
     }
   }
-  const line = (left: string, right: string) => `  ${left.padEnd(30)}${right}\n`;
+  const line = (left: string, right: string) => `  ${`${left} `.padEnd(30)}${right}\n`;
   let text = "";
   for (const [flag, { label, uses }] of byFlag) {
     const groups = new Map<string, string[]>();
@@ -245,7 +245,7 @@ function optionHelp(): string {
 const USAGE = `Usage: dura <command> [options]
 
 Commands:
-${COMMANDS.map((c) => `  ${c.usage.padEnd(30)}${c.summary}\n`).join("")}
+${COMMANDS.map((c) => `  ${`${c.usage} `.padEnd(30)}${c.summary}\n`).join("")}
 Options:
   -s, --state <id>              State id (default: $DURA_STATE)
       --url <url>               Server URL (default: $DURA_URL)

@@ -59,6 +59,10 @@ describe("mcp", () => {
       "get_image",
       "get_question",
       "wait_for_answer",
+      "list_connections",
+      "create_connection",
+      "update_connection",
+      "delete_connection",
       "set_status",
       "set_title",
     ]);

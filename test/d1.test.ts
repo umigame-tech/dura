@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import type { DB } from "../src/db";
 import * as schema from "../src/db/schema";
+import { answerQuestion, getQuestion } from "../src/questions";
 import { deleteImage, getImage, listImages, r2ImageStore, uploadImage } from "../src/images";
 import {
   appendJournal,
@@ -123,6 +124,25 @@ describe("atomic writes on D1", () => {
     // Only one of them saw the change from active, so only one notifies.
     expect(results.map((r) => r.previous.status).sort()).toEqual(["active", "waiting"]);
     expect((await listJournal(db, "w")).map((e) => e.body)).toEqual(["Status changed from **active** to **waiting**.\n\nQ"]);
+  });
+
+  it("opens a question with waiting and records the reply together with the status", async () => {
+    await createState(db, { id: "qa", title: "Q" }, "me");
+    const items = [{ text: "Which?", options: [{ label: "A" }, { label: "B" }] }];
+    const { question } = await updateState(db, "qa", { status: "waiting", statusNote: "Pick", questions: items }, "me");
+    expect((await findState(db, "qa"))?.questionId).toBe(question!.id);
+    expect((await getQuestion(db, "qa", question!.id)).items).toEqual(items);
+
+    // Two concurrent replies: one is recorded, the other is told the question was answered.
+    const results = await Promise.allSettled([
+      answerQuestion(db, "qa", question!.id, [{ choice: 1 }], "owner"),
+      answerQuestion(db, "qa", question!.id, [{ other: "C" }], "owner"),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await findState(db, "qa")).toMatchObject({ status: "active", statusNote: null, questionId: null });
+    const decisions = (await listJournal(db, "qa")).filter((e) => e.kind === "decision");
+    expect(decisions).toHaveLength(1);
+    expect((await getQuestion(db, "qa", question!.id)).answerSeq).toBe(decisions[0]!.seq);
   });
 
   it("gives concurrent creates with the same title different generated ids", async () => {

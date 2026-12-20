@@ -1,4 +1,4 @@
-import { cliCommands, IMAGE_MAX_BYTES, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
+import { cliCommands, IMAGE_MAX_BYTES, QUESTION_LIMITS, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
 
 /** Usage guide for agents, served at GET /api/guide as Markdown. */
 export function guideMarkdown(origin: string): string {
@@ -99,7 +99,7 @@ journal entry after the summary, then past entries only as needed.
        dura journal --before 42 --limit 20 --max-chars 500
 
 Read the goal, plan and tasks before choosing work. If status is \`waiting\`, read the status
-note and obtain the human's decision before resuming.
+note and the open question, and obtain the human's decision before resuming.
 
 Start every new session from the summary's covered seq (or 0), not from a seq you remember from
 an earlier session: the context of that session is gone, and only the summary carries it forward.
@@ -192,6 +192,16 @@ in \`--note\`; use \`completed\` with a short summary when all goal criteria are
     dura status waiting --note "Should the API keep v1 compatibility?"
     dura status active --note "Resuming after the human decision."
     dura status completed --note "All goal criteria are met."
+
+To offer choices, pass the questions as a JSON file (\`-\` reads stdin). Each question has its text and
+options (a short label and an optional description); the human can always answer in their own words
+instead, and answers every question at once. Setting \`waiting\` opens a question and prints its id
+(without \`--questions\`, the status note is the question):
+
+    dura status waiting --note "Two things to decide." --questions - <<'JSON'
+    [{"text": "Which name?", "options": [{"label": "dura"}, {"label": "agent-state", "description": "longer"}]},
+     {"text": "Ship it this week?", "options": [{"label": "Yes"}, {"label": "No"}]}]
+    JSON
 
 Change the title of the state:
 
@@ -335,6 +345,11 @@ use \`completed\` with a short summary when the goal's done-criteria are met:
     curl -sS -X PATCH -H "Authorization: Bearer $DURA_TOKEN" -H "Content-Type: application/json" \\
       -d '{"status": "waiting", "statusNote": "Should the API keep v1 compatibility?"}' \\
       "$DURA_URL/api/states/$DURA_STATE"
+
+With \`status: waiting\`, \`questions\` offers choices: \`[{"text": "...", "options": [{"label": "...", "description": "..."}]}]\`
+(at most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options; the human can always answer in their own words).
+Every change into \`waiting\` opens a question; the response has it as \`question\` (its \`id\` and \`items\`),
+and \`GET /api/states/:id\` shows the open one.
 
 Upload an image as the raw request body (the format is told from its bytes; \`alt\` is only used in the
 returned \`image.markdown\`), and download one by its id:

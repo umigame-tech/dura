@@ -14,10 +14,14 @@ const WRITTEN: Record<string, (json: any, input: Record<string, unknown>) => str
   appendJournal: ({ entry }) => `Appended ${entry.kind} #${entry.seq}.`,
   uploadImage: ({ image }) =>
     `Uploaded image ${image.id} (${image.contentType}, ${image.size} bytes). Show it in Markdown with: ${image.markdown}`,
-  updateState: ({ state }, input) =>
+  updateState: ({ state, question }, input) =>
     input.status === undefined && input.title !== undefined
       ? `Title of ${state.id} is now ${JSON.stringify(state.title)}.`
-      : `Status of ${state.id} is now ${state.status}.`,
+      : `Status of ${state.id} is now ${state.status}.` +
+        (question
+          ? ` Opened question ${question.id}` +
+            (question.items.length > 0 ? ` (${question.items.length} question${question.items.length === 1 ? "" : "s"}).` : " (the status note is the question).")
+          : ""),
 };
 
 /** The operations that have a one-line report (test/ops.test.ts checks that they exist). */

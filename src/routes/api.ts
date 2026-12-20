@@ -8,6 +8,7 @@ import { ApiError, badRequest } from "../lib/errors";
 import { notifyStatusChange } from "../notify";
 import { registerOperations, type Handlers, type Input } from "../ops/http";
 import { OPERATIONS } from "../ops/spec";
+import { openQuestion, questionJson } from "../questions";
 import {
   appendJournal,
   beyondLatest,
@@ -204,17 +205,19 @@ const handlers: Handlers = {
     const after = optInt(input, "after") ?? 0;
     const maxChars = optInt(input, "maxChars");
     const state = await getState(db, id);
-    const [sections, summary, journal, latestSeq] = await Promise.all([
+    const [sections, summary, journal, latestSeq, question] = await Promise.all([
       listSections(db, id),
       findSummary(db, id),
       listJournal(db, id, { after, limit: optInt(input, "limit") }),
       lastJournalSeq(db, id),
+      openQuestion(db, state),
     ]);
     if (wantsMarkdown(c)) {
-      return markdown(c, renderStateMarkdown(state, sections, journal, after, summary, maxChars, latestSeq));
+      return markdown(c, renderStateMarkdown(state, sections, journal, after, summary, maxChars, latestSeq, question));
     }
     return c.json({
       state,
+      question: question ? questionJson(question) : null,
       summary: summary ? summaryJson(summary) : null,
       sections: sections.map(sectionJson),
       journal: journal.map((e) => journalJson(e, maxChars)),
@@ -228,10 +231,11 @@ const handlers: Handlers = {
       title: optStr(input, "title"),
       status: input.status as StateStatus | undefined,
       statusNote: input.statusNote as string | null | undefined,
+      questions: input.questions,
     };
-    const { state, previous } = await updateState(deps.db, str(input, "id"), patch, actor.name);
+    const { state, previous, question } = await updateState(deps.db, str(input, "id"), patch, actor.name);
     notifyStatusChange(deps, state, previous, actor.name, publicOrigin(c));
-    return c.json({ state });
+    return c.json({ state, ...(question ? { question: questionJson(question) } : {}) });
   },
 
   getSection: async (c, input) => {

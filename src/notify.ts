@@ -121,6 +121,7 @@ export function testNotification(origin: string, actor: string): Notification {
     title: "Test notification",
     status: "waiting",
     statusNote: "This is a test notification from dura.",
+    questionId: null,
     createdAt: nowIso(),
     updatedAt: nowIso(),
   };

@@ -23,8 +23,39 @@ export const RESUME = { page: 100, maxChars: 2000, summaryAfter: 20 } as const;
 /** The largest image accepted, in bytes (10 MB). */
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
+/** The limits of the questions an agent asks when it sets the status to waiting, checked by the server. */
+export const QUESTION_LIMITS = { items: 10, options: 10, text: 2000, label: 200, description: 1000, other: 10000 } as const;
+
+/** The JSON Schema of the questions, told to MCP clients. */
+export const QUESTIONS_SCHEMA = {
+  type: "array",
+  maxItems: QUESTION_LIMITS.items,
+  items: {
+    type: "object",
+    properties: {
+      text: { type: "string", description: "The question" },
+      options: {
+        type: "array",
+        maxItems: QUESTION_LIMITS.options,
+        description: "The choices; the human can always answer in their own words (Other) instead",
+        items: {
+          type: "object",
+          properties: {
+            label: { type: "string", description: "Short label of the choice" },
+            description: { type: "string", description: "Optional explanation of the choice" },
+          },
+          required: ["label"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["text"],
+    additionalProperties: false,
+  },
+} as const;
+
 /** "bytes" is binary data: the raw request body over REST, a file path in the CLI, base64 over MCP. */
-export type ParamType = "string" | "integer" | "boolean" | "record" | "bytes";
+export type ParamType = "string" | "integer" | "boolean" | "record" | "bytes" | "json";
 
 export interface CliParam {
   /** Flag name without the dashes. Default: the param name in kebab case. */
@@ -47,6 +78,8 @@ export interface CliParam {
   readonly files?: true;
   /** A bytes param: the positional value is the path of a file whose bytes are sent. */
   readonly path?: true;
+  /** A json param: the flag value is the path of a JSON file (- for stdin) whose value is sent. */
+  readonly jsonFile?: true;
 }
 
 export interface McpParam {
@@ -73,6 +106,8 @@ export interface Param {
   readonly maximum?: number;
   /** A bytes param: the server stops reading a larger body and rejects it with 413 too_large. */
   readonly maxBytes?: number;
+  /** A json param: the JSON Schema told to MCP clients (the server checks the value itself). */
+  readonly schema?: object;
   /** A blank string counts as not given. */
   readonly omitBlank?: boolean;
   /** Clients reject a blank value before sending. */
@@ -642,16 +677,29 @@ export const OPERATIONS = {
         cli: { flag: "note", label: "<text>", help: "what the human should know or decide" },
         mcp: { name: "note" },
       },
+      {
+        name: "questions",
+        type: "json",
+        in: "body",
+        schema: QUESTIONS_SCHEMA,
+        description:
+          `Only with status waiting: the questions for the human, each with its text and choices (options: label and optional description), e.g. ` +
+          `[{"text": "Which name?", "options": [{"label": "dura"}, {"label": "agent-state", "description": "longer"}]}]. ` +
+          `The human answers every question by a choice or in their own words. At most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options`,
+        cli: { jsonFile: true, label: "<file>", help: "with waiting: a JSON file (- for stdin) of the questions for the human, e.g. [{\"text\": \"Which name?\", \"options\": [{\"label\": \"dura\"}]}]" },
+      },
     ],
     cli: [
-      { command: "status", summary: `Set the status: ${STATUSES.join(" | ")}`, params: ["id", "status", "statusNote"] },
+      { command: "status", summary: `Set the status: ${STATUSES.join(" | ")}`, params: ["id", "status", "statusNote", "questions"] },
       { command: "title", summary: "Change the title of the state", params: ["id", "title"] },
     ],
     mcp: [
       {
         tool: "set_status",
-        description: "Set the status. waiting (with the question for the human in `note`) and completed (with a summary) notify the human.",
-        params: ["id", "status", "statusNote"],
+        description:
+          "Set the status. waiting (with what the human should know in `note`, and optionally `questions` with choices) and completed (with a summary) notify the human. " +
+          "Setting waiting opens a question whose id the result gives; the human's reply is appended to the journal as a decision and sets the status back to active.",
+        params: ["id", "status", "statusNote", "questions"],
       },
       { tool: "set_title", description: "Change the title of the state.", params: ["id", "title"] },
     ],
@@ -690,6 +738,7 @@ const TYPE_NAMES = {
   boolean: "a boolean",
   record: "an object of strings",
   bytes: "binary data",
+  json: "JSON",
 };
 
 /** "a string", "a non-negative integer or null", ... */
@@ -708,6 +757,8 @@ export function hasType(p: Param, v: unknown): boolean {
       return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
     case "bytes":
       return v instanceof Uint8Array;
+    case "json":
+      return v !== undefined;
   }
 }
 

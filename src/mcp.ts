@@ -117,7 +117,7 @@ const requiredFor = (p: Param) => p.mcp?.required ?? p.required ?? false;
 function schemaOf(params: readonly Param[]): Json {
   const properties: Json = {};
   for (const p of params) {
-    const prop: Json = { type: p.type === "record" ? "object" : p.type === "bytes" ? "string" : p.type };
+    const prop: Json = p.schema ? { ...p.schema } : { type: p.type === "record" ? "object" : p.type === "bytes" ? "string" : p.type };
     if (p.type === "record") prop.additionalProperties = { type: "string" };
     if (p.type === "bytes") prop.contentEncoding = "base64";
     if (p.enum) prop.enum = p.enum;

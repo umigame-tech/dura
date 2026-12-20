@@ -400,6 +400,17 @@ export async function run(argv: string[], io: Io): Promise<number> {
           if (!io.readBytes) throw new CliError("This build of the CLI cannot read files as bytes.");
           v = await io.readBytes(path);
         }
+      } else if (p.cli?.jsonFile) {
+        const path = str(flagOf(p));
+        if (path !== undefined) {
+          if (path === "-" && opts["token-stdin"]) throw new CliError(`stdin already carries the token (--token-stdin); pass --${flagOf(p)} a file.`);
+          const text = path === "-" ? await io.readStdin() : await io.readFile(path);
+          try {
+            v = JSON.parse(text);
+          } catch (err) {
+            throw new CliError(`--${flagOf(p)} must be a JSON file (${path === "-" ? "stdin" : path}): ${(err as Error).message}`);
+          }
+        }
       } else if (p.cli?.positional) {
         const raw = args[cmd.positionals.indexOf(p)];
         v = raw === undefined ? undefined : convert(p, raw);

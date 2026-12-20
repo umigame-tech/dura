@@ -103,7 +103,7 @@ S="$DURA_STATE"; AUTH="Authorization: Bearer $DURA_TOKEN"
    CLI なら `dura create --id "$S" --title "$TITLE" --section goal=goal.md`、MCP なら `create_state` で作れる。
 
 3. `goal`（完了条件）、`plan`、`tasks`、未読のジャーナルを踏まえて、次にやることを決める。
-   status が `waiting` なら、`statusNote` に人間への質問がある。勝手に進めず、ユーザーの判断を確認する。
+   status が `waiting` なら、`statusNote` と開いている質問（Open question）に人間への質問がある。勝手に進めず、ユーザーの判断を確認する。
 
 ## 状態のモデル
 
@@ -187,7 +187,7 @@ curl -sS -H "$AUTH" -H "Accept: text/markdown" "$DURA_URL/api/states/$S/journal/
 
 ### status を変える
 
-- 人間の判断が必要で止まるとき: `waiting` にし、`statusNote` に質問を具体的に書く。
+- 人間の判断が必要で止まるとき: `waiting` にし、`statusNote` に質問を具体的に書く。選択肢を示せるときは `questions` で問いと選択肢を渡す（人間は自由記述でも答えられる）。レスポンスに質問の ID が返る。選択肢を示せるときは `questions` で問いと選択肢を渡す（人間は自由記述でも答えられる）。レスポンスに質問の ID が返る。
 - `goal` の完了条件をすべて満たしたとき: `completed` にし、`statusNote` に要約を書く。
 - 作業を再開するとき: `active` に戻す。
 
@@ -195,6 +195,24 @@ curl -sS -H "$AUTH" -H "Accept: text/markdown" "$DURA_URL/api/states/$S/journal/
 curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"status": "waiting", "statusNote": "CLI の名前は dura と agent-state のどちらにしますか？"}' \
   "$DURA_URL/api/states/$S"
+```
+
+選択肢つきの問いを渡す例（`questions` は `waiting` のときだけ。各問いは `text` と、`label` と任意の `description` を持つ `options`）:
+
+```bash
+jq -n '{status: "waiting", statusNote: "2 点決めてください。",
+  questions: [{text: "CLI の名前は？", options: [{label: "dura"}, {label: "agent-state", description: "長いが意味が伝わる"}]},
+              {text: "今週出しますか？", options: [{label: "はい"}, {label: "いいえ"}]}]}' |
+  curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" --data-binary @- "$DURA_URL/api/states/$S"
+```
+
+選択肢つきの問いを渡す例（`questions` は `waiting` のときだけ。各問いは `text` と、`label` と任意の `description` を持つ `options`）:
+
+```bash
+jq -n '{status: "waiting", statusNote: "2 点決めてください。",
+  questions: [{text: "CLI の名前は？", options: [{label: "dura"}, {label: "agent-state", description: "長いが意味が伝わる"}]},
+              {text: "今週出しますか？", options: [{label: "はい"}, {label: "いいえ"}]}]}' |
+  curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" --data-binary @- "$DURA_URL/api/states/$S"
 ```
 
 ## dura CLI を使う場合
@@ -215,7 +233,7 @@ curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" \
 | 作業報告を追記する | `dura log --kind report < report.md`（短ければ `dura log --kind report "本文"`） |
 | セクションを部分置換する | `dura section replace tasks --version 7 --old "- [ ] CI" --new "- [x] CI"` |
 | セクションを全文で書き込む | `dura section put plan --version 3 < plan.md`（新規作成は `--version` なし） |
-| status を変える | `dura status waiting --note "CLI の名前はどちらにしますか？"` |
+| status を変える | `dura status waiting --note "CLI の名前はどちらにしますか？"`（選択肢つきの問いは `--questions q.json`、`-` で stdin） |
 | タイトルを変える | `dura title "検索の書き直し（第 2 期）"` |
 | 画像をアップロードする（スクリーンショットなど。表示用の Markdown が標準出力に出る） | `dura image put shot.png --alt "設定画面"` |
 | Markdown の `![...](/api/states/<state>/images/<imageId>)` の画像を見る | `dura image get <imageId> -o shot.png` |
@@ -267,7 +285,7 @@ dura は `POST $DURA_URL/mcp` で MCP サーバー（Streamable HTTP）を提供
 | `append_journal` | `dura log` | `state`, `body`, `kind` |
 | `upload_image` | `dura image put` | `state`, `data`（base64）, `alt` |
 | `get_image` | `dura image get` | `state`, `imageId` |
-| `set_status` | `dura status` | `state`, `status`, `note` |
+| `set_status` | `dura status` | `state`, `status`, `note`, `questions` |
 | `set_title` | `dura title` | `state`, `title` |
 
 ## エラーへの対処

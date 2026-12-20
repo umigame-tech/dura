@@ -876,7 +876,7 @@ export const OPERATIONS = {
       {
         tool: "set_status",
         description:
-          "Set the status. waiting (with what the human should know in `note`, and optionally `questions` with choices) and completed (with a summary) notify the human. " +
+          "Set the status. waiting (with what the human should know in `note`, and optionally `questions` with choices) and completed (with a summary) notify the human; while already waiting, only new `questions` notify again (a new note alone does not). " +
           "Setting waiting opens a question whose id the result gives.",
         params: ["id", "status", "statusNote", "questions"],
       },

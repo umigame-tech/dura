@@ -104,12 +104,14 @@ S="$DURA_STATE"; AUTH="Authorization: Bearer $DURA_TOKEN"
 
 3. `goal`（完了条件）、`plan`、`tasks`、未読のジャーナルを踏まえて、次にやることを決める。
    status が `waiting` なら、`statusNote` と開いている質問（Open question）に人間への質問がある。勝手に進めず、ユーザーの判断を確認する。
+   State の Markdown の `Connections` には、関連する State（前のフェーズなど）と、この State から見た説明文が出る。相手の State は、作業に関係があるときだけ読む（`dura show --state <相手の ID>`、MCP は `show_state`）。
 
 ## 状態のモデル
 
 - **セクション**（`goal` / `design` / `plan` / `tasks` など）: 上書きする Markdown 文書。version で楽観ロックされる。
 - **ジャーナル**: 追記専用の記録。`kind` は `report`（作業報告）、`decision`（決めたこと）、`note` など。
 - **要約**: State ごとに 1 つの、再開用のジャーナルの要約。本文と、反映済みの seq（`coveredThroughSeq`）を 1 つの版として保存する。version で楽観ロックされる。
+- **Connection**: 2 つの State をつなぐ向きのないリンク（1 組に 1 本）。説明文は「この State から見た相手」と「相手から見たこの State」の 2 つで、各 State には自分の側だけが出る。作成・編集・削除は両方の State に書き込めるトークンだけができる。
 - **status**: `active` / `waiting` / `completed` / `abandoned`。`waiting` と `completed` にすると人間のスマートフォンに通知が届く。
 
 役割分担:
@@ -230,6 +232,10 @@ jq -n '{status: "waiting", statusNote: "2 点決めてください。",
 | 質問の返信を待つ（バックグラウンドで実行。答えが来たら終了コード 0、期限切れ・closed なら 3。通信エラーは 10 秒ごとに再試行する） | `dura wait <questionId>` |
 | 質問と答えをすぐ読む | `dura question <questionId>` |
 | タイトルを変える | `dura title "検索の書き直し（第 2 期）"` |
+| Connection（関連する State）の一覧 | `dura connections` |
+| Connection を作る（ユーザーに確認してから。説明文は両方の側から） | `dura connect dura-ph2 --description "前の State" --other-description "次の State"` |
+| Connection の説明文を変える | `dura connection edit dura-ph2 --description "第 2 期: API の設計の経緯"`（`--other-description` も可） |
+| Connection を削除する（ユーザーに確認してから） | `dura disconnect dura-ph2` |
 | 画像をアップロードする（スクリーンショットなど。表示用の Markdown が標準出力に出る） | `dura image put shot.png --alt "設定画面"` |
 | Markdown の `![...](/api/states/<state>/images/<imageId>)` の画像を見る | `dura image get <imageId> -o shot.png` |
 | 読める State の一覧 | `dura list` |
@@ -284,6 +290,10 @@ dura は `POST $DURA_URL/mcp` で MCP サーバー（Streamable HTTP）を提供
 | `wait_for_answer` | `dura wait` | `state`, `questionId`（サーバー側で最大 50 秒待つ。未回答ならもう一度呼ぶ） |
 | `set_status` | `dura status` | `state`, `status`, `note`, `questions` |
 | `set_title` | `dura title` | `state`, `title` |
+| `list_connections` | `dura connections` | `state` |
+| `create_connection` | `dura connect` | `state`, `other`, `description`, `otherDescription` |
+| `update_connection` | `dura connection edit` | `state`, `other`, `description`, `otherDescription` |
+| `delete_connection` | `dura disconnect` | `state`, `other` |
 
 ## エラーへの対処
 

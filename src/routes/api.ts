@@ -1,5 +1,13 @@
 import { Hono, type Context } from "hono";
-import { canWrite, publicOrigin } from "../auth";
+import { assertWrite, canRead, canWrite, publicOrigin } from "../auth";
+import {
+  connectionsMarkdown,
+  createConnection,
+  deleteConnection,
+  listConnections,
+  updateConnection,
+  type Connection,
+} from "../connections";
 import type { StateStatus } from "../db/schema";
 import type { AppEnv } from "../env";
 import { guideMarkdown } from "../guide";
@@ -167,6 +175,20 @@ function imageJson(image: Image, alt?: string) {
   };
 }
 
+/** A connection as one state sees it. Reads give only this state's side; writes also echo the other side. */
+function connectionJson(c: Connection, side: "this" | "both" = "this") {
+  return {
+    stateId: c.stateId,
+    other: c.other,
+    description: c.description,
+    ...(side === "both" ? { otherDescription: c.otherDescription } : {}),
+    createdBy: c.createdBy,
+    createdAt: c.createdAt,
+    updatedBy: c.updatedBy,
+    updatedAt: c.updatedAt,
+  };
+}
+
 const str = (input: Input, key: string) => input[key] as string;
 const optStr = (input: Input, key: string) => input[key] as string | undefined;
 const optInt = (input: Input, key: string) => input[key] as number | undefined;
@@ -199,30 +221,73 @@ const handlers: Handlers = {
     return c.json({ state }, 201);
   },
 
-  showState: async (c, input) => {
+  showState: async (c, input, actor) => {
     const id = str(input, "id");
     const { db } = c.get("deps");
     const after = optInt(input, "after") ?? 0;
     const maxChars = optInt(input, "maxChars");
     const state = await getState(db, id);
-    const [sections, summary, journal, latestSeq, question] = await Promise.all([
+    const [sections, summary, journal, latestSeq, question, connections] = await Promise.all([
       listSections(db, id),
       findSummary(db, id),
       listJournal(db, id, { after, limit: optInt(input, "limit") }),
       lastJournalSeq(db, id),
       openQuestion(db, state),
+      // A connection to a state the token cannot read is left out: its description would tell about that state.
+      listConnections(db, id, (other) => canRead(actor, other)),
     ]);
     if (wantsMarkdown(c)) {
-      return markdown(c, renderStateMarkdown(state, sections, journal, after, summary, maxChars, latestSeq, question));
+      return markdown(c, renderStateMarkdown(state, sections, journal, after, summary, maxChars, latestSeq, question, connections));
     }
     return c.json({
       state,
+      connections: connections.map((x) => connectionJson(x)),
       question: question ? questionJson(question) : null,
       summary: summary ? summaryJson(summary) : null,
       sections: sections.map(sectionJson),
       journal: journal.map((e) => journalJson(e, maxChars)),
       latestSeq,
     });
+  },
+
+  listConnections: async (c, input, actor) => {
+    const id = str(input, "id");
+    const { db } = c.get("deps");
+    await getState(db, id);
+    const list = await listConnections(db, id, (other) => canRead(actor, other));
+    if (wantsMarkdown(c)) {
+      return markdown(c, `# Connections of ${id}\n\n${list.length > 0 ? connectionsMarkdown(list) : "_No connections._\n"}`);
+    }
+    return c.json({ connections: list.map((x) => connectionJson(x)) });
+  },
+
+  // A connection is written by a token that can write both states (the route checked the one in the path).
+  createConnection: async (c, input, actor) => {
+    const other = str(input, "other").trim();
+    assertWrite(actor, other);
+    const connection = await createConnection(
+      c.get("deps").db,
+      str(input, "id"),
+      { other, description: str(input, "description"), otherDescription: str(input, "otherDescription") },
+      actor.name,
+    );
+    return c.json({ connection: connectionJson(connection, "both") }, 201);
+  },
+
+  updateConnection: async (c, input, actor) => {
+    const other = str(input, "other");
+    assertWrite(actor, other);
+    const patch = { description: optStr(input, "description"), otherDescription: optStr(input, "otherDescription") };
+    const connection = await updateConnection(c.get("deps").db, str(input, "id"), other, patch, actor.name);
+    return c.json({ connection: connectionJson(connection, "both") });
+  },
+
+  deleteConnection: async (c, input, actor) => {
+    const id = str(input, "id");
+    const other = str(input, "other");
+    assertWrite(actor, other);
+    await deleteConnection(c.get("deps").db, id, other);
+    return c.json({ deleted: { stateId: id, other } });
   },
 
   getQuestion: async (c, input, actor) => {

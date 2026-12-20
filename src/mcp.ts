@@ -23,6 +23,7 @@ Start a new session from the summary's C, not from a seq remembered from an earl
 If there are many unread entries or no summary yet, update the summary with put_summary after each page (coveredThroughSeq = the last seq of that page), so an interrupted session loses nothing. Before covering an entry cut by maxChars, read it whole with get_journal_entry when the rest may matter.
 To find a past decision or report, call search_journal (it does not replace reading the unread entries).
 If the status is waiting, the status note and the open question are for the human: get their decision before resuming.
+show_state lists the connected states (e.g. earlier phases) with what each is to this state: read one with show_state only when it matters to your work.
 If the state does not exist (not_found), confirm its title and goal with the user, then call create_state. get_guide returns the full usage guide.
 
 Report each milestone with append_journal (kind report): what changed, the result, links, the next step.

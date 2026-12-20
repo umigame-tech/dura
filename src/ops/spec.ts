@@ -33,6 +33,9 @@ export const QUESTION_LIMITS = { items: 10, options: 10, text: 2000, label: 200,
  */
 export const WAIT = { maxSeconds: 50, cliIntervalSeconds: 10, cliHours: 12, mcpMinutes: 60 } as const;
 
+/** The limit of each description of a connection, checked by the server. */
+export const CONNECTION_LIMITS = { description: 2000 } as const;
+
 /** Where a question stands, in the X-Question-Status header and the JSON of get_question. */
 export const QUESTION_STATUSES = ["open", "answered", "closed", "expired"] as const;
 
@@ -131,7 +134,7 @@ export interface Param {
 }
 
 export interface Operation {
-  readonly method: "GET" | "POST" | "PUT" | "PATCH";
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** Path under /api. Path params are `:name`. */
   readonly path: string;
   /** public: no token. token: any valid token. read / write: the state in the path. create: write without a state. */
@@ -286,6 +289,31 @@ const version = (what: string, required = false) =>
     description: `The ${what} version you read`,
     cli: { label: "<n>", help: "the version you read" },
   }) as const satisfies Param;
+
+const otherState = {
+  name: "other",
+  type: "string",
+  in: "path",
+  required: true,
+  description: "The id of the other state of the connection",
+  cli: { positional: true, label: "<other>" },
+} as const satisfies Param;
+
+const connectionDescription = {
+  name: "description",
+  type: "string",
+  in: "body",
+  description: `Seen from this state: what the other state is to it, e.g. "The previous phase: the history of the API design" (at most ${CONNECTION_LIMITS.description} characters)`,
+  cli: { label: "<text>", help: "seen from this state: what the other state is to it" },
+} as const satisfies Param;
+
+const otherDescription = {
+  name: "otherDescription",
+  type: "string",
+  in: "body",
+  description: `Seen from the other state: what this state is to it, e.g. "The next phase: continues the API work" (at most ${CONNECTION_LIMITS.description} characters)`,
+  cli: { label: "<text>", help: "seen from the other state: what this state is to it" },
+} as const satisfies Param;
 
 const status = {
   name: "status",
@@ -734,6 +762,72 @@ export const OPERATIONS = {
         fixed: { wait: WAIT.maxSeconds, waiter: "mcp" },
       },
     ],
+  },
+  listConnections: {
+    method: "GET",
+    path: "/states/:id/connections",
+    auth: "read",
+    markdown: "yes",
+    doc: "the connections of a state, each with what the other state is to this one",
+    params: [stateId],
+    cli: { command: "connections", summary: "List the connections of the state: each other state and what it is to this one" },
+    mcp: {
+      tool: "list_connections",
+      description:
+        "List the connections of a state: each connected state (id, title, status) and, seen from this state, what it is to this one. " +
+        "show_state lists them too. Read a connected state only when it matters to your work.",
+    },
+  },
+  createConnection: {
+    method: "POST",
+    path: "/states/:id/connections",
+    auth: "write",
+    markdown: "no",
+    doc: "connect the state to another state (the token must be able to write both)",
+    params: [
+      stateId,
+      { ...otherState, in: "body" },
+      { ...connectionDescription, required: true },
+      { ...otherDescription, required: true },
+    ],
+    cli: { command: "connect", summary: "Connect the state to another state (--description and --other-description, one for each side)" },
+    mcp: {
+      tool: "create_connection",
+      description:
+        "Connect a state to another state, e.g. the previous phase of the work. A connection has no direction and there is at most one per pair. " +
+        "It takes two descriptions, one for each side: `description` (seen from this state, what the other state is) and `otherDescription` " +
+        "(seen from the other state, what this state is). Each state shows only its own side. The token must be able to write both states. Ask the user before connecting states.",
+    },
+  },
+  updateConnection: {
+    method: "PATCH",
+    path: "/states/:id/connections/:other",
+    auth: "write",
+    markdown: "no",
+    doc: "change either description of a connection, as this state sees them",
+    params: [stateId, otherState, connectionDescription, otherDescription],
+    anyOf: ["description", "otherDescription"],
+    anyOfMessage: "Pass description and/or otherDescription.",
+    cli: { command: "connection edit", summary: "Change the descriptions of a connection (--description and/or --other-description)" },
+    mcp: {
+      tool: "update_connection",
+      description:
+        "Change the descriptions of a connection: `description` (seen from this state, what the other state is) and/or `otherDescription` " +
+        "(seen from the other state, what this state is). The token must be able to write both states.",
+    },
+  },
+  deleteConnection: {
+    method: "DELETE",
+    path: "/states/:id/connections/:other",
+    auth: "write",
+    markdown: "no",
+    doc: "remove a connection",
+    params: [stateId, otherState],
+    cli: { command: "disconnect", summary: "Remove the connection between the state and another state" },
+    mcp: {
+      tool: "delete_connection",
+      description: "Remove the connection between a state and another state. The token must be able to write both states. Ask the user before removing one.",
+    },
   },
   updateState: {
     method: "PATCH",

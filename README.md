@@ -24,6 +24,8 @@ REST API を正本とし、Web UI と CLI はその上に載る公式クライ�
 
 **画像**（PNG / JPEG / WebP / GIF、1 枚 10 MB まで）は State に属し、セクション・ジャーナル・要約・status note の Markdown から `![説明](/api/states/:id/images/:imageId)` で表示します。エージェントは CLI の `dura image put` や MCP の `upload_image` で、人間は Web UI の入力欄への貼り付け・ドラッグ＆ドロップか、入力欄の下の「Add image」ボタン（スマートフォンではカメラも選べます）でアップロードします。ボタンは JavaScript が動くときだけ出し、動かないときも画像なしで操作できます。State の画面の「Images」から、その State の画像の一覧と参照用の Markdown を見られます。画像は自動では消さず（古い版やジャーナルが参照し続けるため）、誤ってアップロードした画像は、この一覧から人間だけが削除できます。
 
+**Connection** は、開発フェーズや大きな機能ごとに分けた State どうしをつなぐ、向きのないリンクです。同じ 2 つの State の間には 1 本だけ作れます。説明文は「α から見た β」と「β から見た α」の 2 つを持ち、どちらも必須で、各 State の画面とレスポンスには自分から見た説明文だけを出します。`GET /api/states/:id`（`show_state`）は Connection の一覧（相手の ID・タイトル・status と、この State から見た説明文）を JSON と Markdown の両方に含め、Markdown では status の直後、セクションより前に置きます。相手の goal は含めないので、相手の State は作業に関係があるときだけ読みます。作成・編集・削除は CLI（`dura connect` / `dura connection edit` / `dura disconnect`、一覧は `dura connections`）か MCP（`create_connection` / `update_connection` / `delete_connection`、一覧は `list_connections`）で行い、両方の State に書き込めるトークンだけが操作できます。トークンが読めない State との Connection は、一覧に出しません（説明文から相手の内容が漏れるため）。
+
 サブエージェントはジャーナルに `report` を追記するだけにして、セクションの更新はオーケストレーターが担います。
 こうすると追記同士は競合しないため、ロックや claim の仕組みが要りません。
 
@@ -41,6 +43,10 @@ POST    /api/states                                   作成 {id?, title, status
 GET     /api/states/:id                               State・要約・全セクション・ジャーナル（?after=, ?limit=, ?maxChars=）
 PATCH   /api/states/:id                               {title?, status?, statusNote?, questions?}（questions は waiting のときだけ）
 GET     /api/states/:id/questions/:questionId         質問と答え（?wait=<秒> で最大 50 秒待つ、?waiter=cli|mcp で期限を判断。X-Question-Status に open / answered / closed / expired）
+GET     /api/states/:id/connections                   Connection の一覧（この State から見た説明文）
+POST    /api/states/:id/connections                   Connection の作成 {other, description, otherDescription}（両方の State に書き込めるトークンだけ）
+PATCH   /api/states/:id/connections/:other            説明文の変更 {description?, otherDescription?}（この State から見て）
+DELETE  /api/states/:id/connections/:other            Connection の削除
 GET     /api/states/:id/sections/:name                セクション（ETag に version が入ります）
 PUT     /api/states/:id/sections/:name                全文の書き込み（If-Match: version）
 POST    /api/states/:id/sections/:name/replace        old/new による部分置換（If-Match 必須）
@@ -125,6 +131,10 @@ dura status waiting --note "2 点決めてください" --questions q.json  選�
 dura wait <questionId>                      返信を待つ（10 秒ごと、質問から 12 時間で期限切れ。終了コードは回答で 0、期限切れ・closed で 3、エラーで 1 か 2。バックグラウンドで実行）
 dura question <questionId>                  質問と答えをすぐ表示
 dura title "検索の書き直し（第 2 期）"          State のタイトルを変える
+dura connections                            Connection の一覧（相手と、この State から見た説明文）
+dura connect dura-ph2 --description "前の State" --other-description "次の State"  Connection を作る（説明文は両方の側から）
+dura connection edit dura-ph2 --description "第 2 期: API の設計の経緯"  説明文を変える（--description と --other-description のどちらか、または両方）
+dura disconnect dura-ph2                    Connection を削除する
 dura image put shot.png --alt "設定画面"      画像をアップロードし、表示用の Markdown を stdout に出します
 dura image get <imageId> -o shot.png        画像を保存します（-o - で stdout）
 dura create --id search --title "検索の書き直し" --section goal=goal.md  State を作る（--section は繰り返せます）
@@ -189,6 +199,10 @@ claude mcp add --transport http dura https://dura.example.com/mcp --header "Auth
 | `get_image` | `dura image get`（MCP の image content で返します） |
 | `get_question` | `dura question`（すぐ返します） |
 | `wait_for_answer` | `dura wait`（サーバー側で最大 50 秒待ち、未回答ならもう一度呼びます。質問から 60 分で期限切れ） |
+| `list_connections` | `dura connections` |
+| `create_connection` | `dura connect`（`other`、`description`、`otherDescription`） |
+| `update_connection` | `dura connection edit` |
+| `delete_connection` | `dura disconnect` |
 | `set_status` | `dura status` |
 | `set_title` | `dura title` |
 
@@ -330,6 +344,7 @@ src/
   node.ts           Node + better-sqlite3 のエントリポイント
   worker.ts         Cloudflare Workers + D1 のエントリポイント
   store.ts          State / セクション / ジャーナルの操作
+  connections.ts    State どうしの Connection（向きなし、視点ごとの説明文）
   images.ts         画像の検証と保存（保存先は R2 かファイル。image-files.ts が Node のファイル保存）
   auth.ts           Bearer トークンとセッション
   notify.ts         通知の配信（Web Push / Webhook）

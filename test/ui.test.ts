@@ -203,6 +203,33 @@ describe("web UI", () => {
 
     const js = await (await app.request("/static/app.js")).text();
     expect(js).toContain('document.querySelector("[data-nav-toggle]")');
+    // app.js marks the menu as working only once its handlers are attached.
+    expect(js.indexOf("window.duraNavReady = true")).toBeGreaterThan(js.indexOf('addEventListener("keydown"'));
+    // On a narrow screen the toggle stays above the overlay and the page does not scroll under it,
+    // so Shift+Tab never focuses a hidden control.
+    const css = await (await app.request("/static/app.css")).text();
+    expect(css).toContain("html.js header.top .nav-toggle { position: relative; z-index: 30; }");
+    expect(css).toContain("html.js body.nav-open { overflow: hidden; }");
+  });
+
+  it("falls back to the menu without JS when app.js has not set it up by the load event", () => {
+    // Runs the inline script against a stand-in for the page; returns whether <html> keeps the "js" class after load.
+    const afterLoad = (appJsReady: boolean) => {
+      const classes = new Set<string>();
+      const document = { documentElement: { classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c) } } };
+      let onLoad = () => {};
+      const addEventListener = (type: string, fn: () => void) => {
+        if (type === "load") onLoad = fn;
+      };
+      const window: { duraNavReady?: boolean } = {};
+      new Function("document", "addEventListener", "window", INLINE_SCRIPT)(document, addEventListener, window);
+      expect(classes.has("js")).toBe(true); // before the first paint
+      if (appJsReady) window.duraNavReady = true; // what app.js does
+      onLoad();
+      return classes.has("js");
+    };
+    expect(afterLoad(true)).toBe(true);
+    expect(afterLoad(false)).toBe(false);
   });
 
   it("versions the CSS and JS URLs so a cached copy is not paired with newer HTML", async () => {

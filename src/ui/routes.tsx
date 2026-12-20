@@ -477,10 +477,9 @@ ui.post("/s/:id/questions/:questionId/answer", async (c) => {
   const questionId = c.req.param("questionId");
   const f = await form(c);
   const question = await getQuestion(deps.db, id, questionId);
-  // A reply sent twice (a double tap on a slow connection, even with both in flight at once) shows the recorded reply
-  // rather than an error.
+  // A reply sent twice (a double tap on a slow connection, one after the other or both in flight at once) shows the
+  // recorded reply rather than an error. answerQuestion is what finds the question answered, in either case.
   const recorded = (seq: unknown) => c.redirect(`${stateUrl(id)}#j${seq}`);
-  if (question.answerSeq !== null) return recorded(question.answerSeq);
   try {
     const { state, previous, entry } = await answerQuestion(deps.db, id, questionId, replyAnswers(question, f), HUMAN_ACTOR);
     notifyStatusChange(deps, state, previous, HUMAN_ACTOR, publicOrigin(c));

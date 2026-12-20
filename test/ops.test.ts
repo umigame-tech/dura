@@ -4,6 +4,7 @@ import { run, type Io } from "../cli/src/cli";
 import { guideMarkdown } from "../src/guide";
 import { declaredOnly, honoPath } from "../src/ops/http";
 import { markdownError, parseMarkdownError, WRITTEN_OPERATIONS } from "../src/ops/messages";
+import { ok } from "../src/mcp";
 import { argOf, cliCommands, flagOf, mcpTools, OPERATIONS, operations } from "../src/ops/spec";
 import { api } from "../src/routes/api";
 import { setup } from "./helpers";
@@ -210,6 +211,17 @@ describe("Markdown errors", () => {
     expect(parseMarkdownError(text)).toEqual({ code: "bad_request", message: "first currentVersion: 9 last" });
   });
 
+  it("keeps U+2028 and U+2029 from splitting the message too", () => {
+    const text = markdownError("bad_request", "a\u2028b\u2029c");
+    expect(text).toBe("Error (bad_request): a b c\n");
+    // A server that left them in still reads, since only \\n ends the first line.
+    expect(parseMarkdownError("Error (old_not_found): a\u2028b\ncurrentVersion: 3\n")).toEqual({
+      code: "old_not_found",
+      message: "a\u2028b",
+      currentVersion: 3,
+    });
+  });
+
   it("reads the form without details, and nothing else", () => {
     expect(parseMarkdownError("Error (not_found): State \"x\" was not found.\n")).toEqual({
       code: "not_found",
@@ -230,5 +242,10 @@ describe("Markdown errors", () => {
     };
     expect(await run(["section", "replace", "tasks", "--version", "1", "--old", "a", "--new", "b"], io)).toBe(1);
     expect(stderr).toContain("--version 5");
+  });
+
+  it("gives the MCP hint the current version", async () => {
+    const res = new Response(markdownError("version_conflict", "Stale.", { currentVersion: 5, sentVersion: 1 }), { status: 409 });
+    await expect(ok(res, { state: "s", name: "tasks" })).rejects.toThrow(/^version_conflict \(HTTP 409\): Stale\.\nNext: .*retry with version 5\./);
   });
 });

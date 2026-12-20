@@ -32,7 +32,7 @@ export function writtenMessage(operation: string, text: string, input: Record<st
  * currentVersion), so a client reading text keeps what the JSON form carries. The message is kept to one line.
  */
 export function markdownError(code: string, message: string, details: Record<string, unknown> = {}): string {
-  const lines = [`Error (${code}): ${message.replace(/\s*[\r\n]+\s*/g, " ").trim()}`];
+  const lines = [`Error (${code}): ${message.replace(/\s*[\r\n\u2028\u2029]+\s*/g, " ").trim()}`];
   for (const [key, value] of Object.entries(details)) {
     if (value !== undefined) lines.push(`${key}: ${JSON.stringify(value)}`);
   }
@@ -42,7 +42,7 @@ export function markdownError(code: string, message: string, details: Record<str
 /** Reads what markdownError writes. Unknown detail lines are ignored; the version hints need only currentVersion. */
 export function parseMarkdownError(text: string): { code: string; message: string; currentVersion?: number } | undefined {
   const [first = "", ...rest] = text.trim().split(/\r?\n/);
-  const md = /^Error \(([a-z_]+)\): (.*)$/.exec(first);
+  const md = /^Error \(([a-z_]+)\): ([\s\S]*)$/.exec(first);
   if (!md) return undefined;
   const error: { code: string; message: string; currentVersion?: number } = { code: md[1]!, message: md[2]! };
   for (const line of rest) {

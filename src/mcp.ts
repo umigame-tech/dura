@@ -49,7 +49,7 @@ const MD = { Accept: "text/markdown" };
 const JSON_BODY = { "Content-Type": "application/json" };
 
 /** Returns the body of a successful response, or throws the API error with a next step for MCP. */
-async function ok(res: Response, args: Json, target: "section" | "summary" = "section"): Promise<string> {
+export async function ok(res: Response, args: Json, target: "section" | "summary" = "section"): Promise<string> {
   const text = await res.text();
   if (res.ok) return text;
   let code = `http_${res.status}`;

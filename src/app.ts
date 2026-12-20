@@ -135,7 +135,6 @@ function errorResponse(
 
 const isApiPath = (path: string) => path.startsWith("/api/") || path.startsWith("/auth/") || path === "/mcp";
 
-
 function htmlError(c: Context<AppEnv>, status: ContentfulStatusCode, code: string, message: string) {
   try {
     return c.html(
@@ -152,7 +151,7 @@ function htmlError(c: Context<AppEnv>, status: ContentfulStatusCode, code: strin
   } catch (err) {
     // An error page that fails to render must not hide the original error.
     console.error(err);
-    return c.text(`Error (${code}): ${message}\n`, status);
+    return c.text(markdownError(code, message), status);
   }
 }
 

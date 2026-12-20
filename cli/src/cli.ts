@@ -150,9 +150,6 @@ function hint(err: ResponseError, ctx: { summary?: boolean; name?: string; state
 
 const MD = { Accept: "text/markdown" };
 
-/** How many failed requests in a row `dura wait` tolerates (at WAIT.cliIntervalSeconds apart). */
-const POLL_FAILURES = 30;
-
 /** A CLI command made from an operation of the spec. */
 interface Command {
   id: OperationId;
@@ -473,7 +470,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
     let res: Awaited<ReturnType<typeof send>>;
     if (cmd.poll) {
       // Until the question is answered, closed or expired; the server judges the deadline. A wait lasts hours, so an
-      // unreachable server or a 5xx / 429 is tried again on the next tick (up to POLL_FAILURES times in a row).
+      // unreachable server or a 5xx / 429 is tried again on the next tick (up to WAIT.cliFailures times in a row).
       const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
       const interval = WAIT.cliIntervalSeconds * 1000;
       let failures = 0;
@@ -482,7 +479,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           res = await send();
         } catch (err) {
           const transient = err instanceof NetworkError || (err instanceof ResponseError && (err.status >= 500 || err.status === 429));
-          if (!transient || ++failures >= POLL_FAILURES) throw err;
+          if (!transient || ++failures >= WAIT.cliFailures) throw err;
           io.stderr(`dura: ${err instanceof ResponseError ? `${err.body.code} (HTTP ${err.status})` : err.message}; trying again in ${WAIT.cliIntervalSeconds} s.\n`);
           await sleep(interval);
           continue;

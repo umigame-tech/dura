@@ -154,7 +154,7 @@ describe("atomic writes on D1", () => {
     expect(results.map((r) => r.status)).toEqual(["expired", "expired"]);
     const state = await findState(db, "qx");
     expect(state?.status).toBe("waiting");
-    expect(state?.statusNote?.match(/The agent stopped waiting/g)).toHaveLength(1);
+    expect(state?.statusNote?.match(/stopped waiting for an answer/g)).toHaveLength(1);
     expect((await getQuestion(db, "qx", question!.id)).waitExpiredAt).not.toBeNull();
   });
 

@@ -227,7 +227,7 @@ jq -n '{status: "waiting", statusNote: "2 点決めてください。",
 | セクションを部分置換する | `dura section replace tasks --version 7 --old "- [ ] CI" --new "- [x] CI"` |
 | セクションを全文で書き込む | `dura section put plan --version 3 < plan.md`（新規作成は `--version` なし） |
 | status を変える | `dura status waiting --note "CLI の名前はどちらにしますか？"`（選択肢つきの問いは `--questions q.json`、`-` で stdin） |
-| 質問の返信を待つ（バックグラウンドで実行。答えが来たら終了コード 0、期限切れ・closed なら 1） | `dura wait <questionId>` |
+| 質問の返信を待つ（バックグラウンドで実行。答えが来たら終了コード 0、期限切れ・closed なら 3。通信エラーは 10 秒ごとに再試行する） | `dura wait <questionId>` |
 | 質問と答えをすぐ読む | `dura question <questionId>` |
 | タイトルを変える | `dura title "検索の書き直し（第 2 期）"` |
 | 画像をアップロードする（スクリーンショットなど。表示用の Markdown が標準出力に出る） | `dura image put shot.png --alt "設定画面"` |

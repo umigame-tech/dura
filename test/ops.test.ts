@@ -140,7 +140,8 @@ describe("one spec for the API, the CLI and MCP", () => {
     // Reading the request directly would add a param the CLI and MCP never learn about.
     const source = read("src/routes/api.ts");
     const reads = [...source.matchAll(/\breq\b[^;\n]*/g)].map((m) => m[0]);
-    expect(reads).toEqual(['req.header("Accept") ?? "") || c.req.query("format") === "md"']);
+    // The abort signal is no param: a held get_question stops when the client goes away.
+    expect(reads).toEqual(['req.header("Accept") ?? "") || c.req.query("format") === "md"', "req.raw.signal,"]);
     for (const [id, op] of operations()) {
       if (op.auth === "read" || op.auth === "write") expect(op.path, `${id} checks access to the state in its path`).toMatch(/^\/states\/:id(\/|$)/);
       const writes = op.method !== "GET";

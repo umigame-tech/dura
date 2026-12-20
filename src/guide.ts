@@ -206,7 +206,7 @@ the reply is appended to the journal as a \`decision\` and the status goes back 
 
 Wait for the reply with the question id. \`dura wait\` asks the server every ${WAIT.cliIntervalSeconds} seconds and exits
 when the question is answered (printing the answers, exit 0), closed (the status changed or a newer question replaced it)
-or expired (exit 1 for both). Run it in the background, so waiting costs no model turns. The server judges the deadline:
+or expired (exit 3 for both; an unreachable server or a 5xx is tried again). Run it in the background, so waiting costs no model turns. The server judges the deadline:
 ${WAIT.cliHours} hours after the question was asked, the wait expires and the status note tells the human that you stopped.
 Then end the session; the status stays \`waiting\`, and the next session finds a later reply in the journal as a \`decision\`.
 Over MCP, \`wait_for_answer\` holds each call up to ${WAIT.maxSeconds} seconds; call it again while the question is open

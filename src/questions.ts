@@ -230,57 +230,82 @@ export function waitDeadline(question: Question, waiter: Waiter): string {
  * Where a question stands: answered; closed (no longer open and never answered: the status left waiting or a newer
  * question replaced it); expired (still open, but past the waiter's deadline); or open.
  */
-export function questionStatus(state: State, question: Question, waiter: Waiter | undefined, now: string): QuestionStatus {
+export function questionStatus(state: Pick<State, "status" | "questionId">, question: Question, waiter: Waiter | undefined, now: string): QuestionStatus {
   if (question.answerSeq !== null) return "answered";
   if (state.status !== "waiting" || state.questionId !== question.id) return "closed";
   if (waiter && now >= waitDeadline(question, waiter)) return "expired";
   return "open";
 }
 
-/** How often a held request reads the question again. */
-export const WAIT_POLL_MS = 2000;
+/** How often a held request reads the question again (one query each time). */
+const WAIT_POLL_MS = 3000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A question with the status of its state and the state's open question, in one query. */
+async function questionWithState(db: DB, stateId: string, questionId: string): Promise<{ question: Question; state: Pick<State, "status" | "questionId"> }> {
+  const [row] = await db
+    .select({ question: questions, status: states.status, questionId: states.questionId })
+    .from(questions)
+    .innerJoin(states, eq(states.id, questions.stateId))
+    .where(and(eq(questions.stateId, stateId), eq(questions.id, questionId)));
+  if (!row) {
+    await getState(db, stateId); // not_found for a missing state
+    throw new ApiError(404, "question_not_found", `Question "${questionId}" of state "${stateId}" was not found.`);
+  }
+  return { question: row.question, state: { status: row.status, questionId: row.questionId } };
+}
+
 /**
- * Reads a question and where it stands, holding the request up to `wait` seconds while it is open. The first time a
- * wait expires, the status note tells the human that the agent stopped waiting (only for a token that may write the
- * state); the status stays waiting, so a later reply still sets it back to active.
+ * Reads a question and where it stands, holding the request up to `wait` seconds while it is open (or until `signal`
+ * aborts, when the client went away). The first time a wait expires, the status note tells the human that the agent
+ * stopped waiting (only for a token that may write the state); the status stays waiting, so a later reply still sets
+ * it back to active.
  */
 export async function readQuestion(
   db: DB,
   stateId: string,
   questionId: string,
-  opts: { wait?: number; waiter?: Waiter; mayWrite: boolean },
+  opts: { wait?: number; waiter?: Waiter; mayWrite: boolean; signal?: AbortSignal },
 ): Promise<{ question: Question; status: QuestionStatus }> {
   const until = Date.now() + Math.min(opts.wait ?? 0, WAIT.maxSeconds) * 1000;
   for (;;) {
-    const [state, question] = await Promise.all([getState(db, stateId), getQuestion(db, stateId, questionId)]);
+    const { question, state } = await questionWithState(db, stateId, questionId);
     const status = questionStatus(state, question, opts.waiter, nowIso());
-    if (status === "expired" && question.waitExpiredAt === null && opts.mayWrite) {
-      return { question: await noteExpiredWait(db, question), status };
+    if (status === "expired" && opts.waiter && question.waitExpiredAt === null && opts.mayWrite) {
+      return { question: await noteExpiredWait(db, question, opts.waiter), status };
     }
     const left = until - Date.now();
-    if (status !== "open" || left <= 0) return { question, status };
+    if (status !== "open" || left <= 0 || opts.signal?.aborted) return { question, status };
     await sleep(Math.min(WAIT_POLL_MS, left));
   }
 }
 
-/** Records that a wait expired, and adds that to the status note while the question is still the open one. */
-async function noteExpiredWait(db: DB, question: Question): Promise<Question> {
+/**
+ * Records that a wait expired and adds that to the status note, together: the note is added only after the mark was
+ * set at this time, only while the question is still the open one, and never twice (two writes may share the time).
+ */
+async function noteExpiredWait(db: DB, question: Question, waiter: Waiter): Promise<Question> {
   const ts = nowIso();
-  const marked = await db
-    .update(questions)
-    .set({ waitExpiredAt: ts })
-    .where(and(eq(questions.stateId, question.stateId), eq(questions.id, question.id), isNull(questions.waitExpiredAt), isNull(questions.answerSeq)))
-    .returning({ id: questions.id });
-  if (marked.length === 0) return getQuestion(db, question.stateId, question.id);
-  const line = `(The agent stopped waiting for an answer to question ${question.id} at ${ts}. You can still answer: the next session reads it in the journal.)`;
-  await db
-    .update(states)
-    .set({ statusNote: sql`coalesce(${states.statusNote} || char(10) || char(10), '') || ${line}`, updatedAt: ts })
-    .where(and(eq(states.id, question.stateId), eq(states.status, "waiting"), eq(states.questionId, question.id)));
-  return { ...question, waitExpiredAt: ts };
+  const marker = `stopped waiting for an answer to question ${question.id}`;
+  const line = `(The agent waiting with ${waiter === "cli" ? "the CLI" : "MCP"} ${marker} at ${ts}. You can still answer: the next session reads it in the journal.)`;
+  const thisQuestion = and(eq(questions.stateId, question.stateId), eq(questions.id, question.id));
+  await atomic(db, [
+    db.update(questions).set({ waitExpiredAt: ts }).where(and(thisQuestion, isNull(questions.waitExpiredAt), isNull(questions.answerSeq))),
+    db
+      .update(states)
+      .set({ statusNote: sql`coalesce(${states.statusNote} || char(10) || char(10), '') || ${line}`, updatedAt: ts })
+      .where(
+        and(
+          eq(states.id, question.stateId),
+          eq(states.status, "waiting"),
+          eq(states.questionId, question.id),
+          sql`exists (select 1 from ${questions} where ${thisQuestion} and ${questions.waitExpiredAt} = ${ts})`,
+          sql`instr(coalesce(${states.statusNote}, ''), ${marker}) = 0`,
+        ),
+      ),
+  ]);
+  return getQuestion(db, question.stateId, question.id);
 }
 
 /** What the agent should do next, by where the question stands. */

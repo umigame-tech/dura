@@ -31,7 +31,7 @@ State の status は `active` / `waiting` / `completed` / `abandoned` の 4 つ�
 `waiting`（人間の判断待ち）か `completed` に変わると、Web Push と Webhook で通知します。
 `waiting` にするときは、status note に加えて複数の問い（`questions`。各問いは本文と、短いラベルと任意の説明文を持つ選択肢）を渡せます。各問いの答えは、選択肢のどれかか自由記述（「その他」）のどちらかで、すべての問いにまとめて答える形です。`waiting` に変わるたびにサーバーは「質問」を記録して ID を振り、レスポンスの `question` と `GET /api/states/:id` で返します（問いを渡さなければ status note が問いになります）。
 人間は Web UI の State の画面で、各問いの選択肢か「Other」（自由記述、画像も貼れる）を選んで返信します。返信は問いと答えをまとめた `decision` としてジャーナルに追記され、status は `active` に戻り、status note は消えます。
-エージェントは質問の ID で返信を待ちます。CLI の `dura wait <questionId>` は 10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了します（バックグラウンドで実行すれば、待っている間モデルは動きません）。MCP の `wait_for_answer` は 1 回の呼び出しでサーバー側で最大 50 秒待ち、未回答ならもう一度呼ぶよう返します。待つ期限はサーバーが質問の作成時刻から判断し、CLI は 12 時間、MCP は 60 分です（MCP は呼ぶたびにモデルが 1 ターン動くため短くしています）。期限を過ぎると `expired` を返してセッションを終えるよう指示し、status note に「エージェントは待つのをやめた」と追記します（書き込める token のときだけ）。status は `waiting` のまま残るので、人間があとで返信すれば `active` に戻り、次のセッションはジャーナルの `decision` を読んで再開します。`dura question <questionId>` と `get_question` は、質問と答えをすぐ返します。
+エージェントは質問の ID で返信を待ちます。CLI の `dura wait <questionId>` は 10 秒ごとにサーバーに尋ね、返信が来たら答えを出力して終了します（期限切れや closed なら終了コード 3。一時的な通信エラーは次の周期で再試行します。バックグラウンドで実行すれば、待っている間モデルは動きません）。MCP の `wait_for_answer` は 1 回の呼び出しでサーバー側で最大 50 秒待ち、未回答ならもう一度呼ぶよう返します。待つ期限はサーバーが質問の作成時刻から判断し、CLI は 12 時間、MCP は 60 分です（MCP は呼ぶたびにモデルが 1 ターン動くため短くしています）。期限を過ぎると `expired` を返してセッションを終えるよう指示し、status note に「エージェントは待つのをやめた」と追記します（書き込める token のときだけ）。status は `waiting` のまま残るので、人間があとで返信すれば `active` に戻り、次のセッションはジャーナルの `decision` を読んで再開します。`dura question <questionId>` と `get_question` は、質問と答えをすぐ返します。
 
 ## API
 

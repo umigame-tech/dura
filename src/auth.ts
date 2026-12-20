@@ -150,8 +150,15 @@ export function assertRead(actor: Actor, stateId: string) {
   }
 }
 
+/** Whether assertWrite would let the actor write the state. */
 export function canWrite(actor: Actor, stateId: string): boolean {
-  return actor.type === "owner" || (actor.scope === "write" && canRead(actor, stateId));
+  try {
+    assertWrite(actor, stateId);
+    return true;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 403) return false;
+    throw err;
+  }
 }
 
 export function assertWrite(actor: Actor, stateId: string | null) {

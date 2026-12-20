@@ -334,6 +334,10 @@ describe("questions", () => {
       await call(token, "PATCH", "/api/states/s", { status: "waiting", questions: QUESTIONS });
       const closed = await call(token, "GET", `/api/states/s/questions/${again.question.id}`);
       expect(closed.headers.get("X-Question-Status")).toBe("closed");
+      // So is one whose state left waiting.
+      const current = (await getState(db, "s")).questionId!;
+      await call(token, "PATCH", "/api/states/s", { status: "completed", statusNote: "Done." });
+      expect((await call(token, "GET", `/api/states/s/questions/${current}?waiter=cli`)).headers.get("X-Question-Status")).toBe("closed");
       expect((await call(token, "GET", "/api/states/s/questions/q_nope")).status).toBe(404);
     });
 
@@ -363,6 +367,15 @@ describe("questions", () => {
 
     it("expires the wait from when the question was asked, and tells the human once", async () => {
       const { call, token, db, id, ago, tokenFor } = await asked();
+      const readOnly = await tokenFor("reader0", "read");
+      const reader0 = () => readOnly;
+      // Just before the MCP deadline it is open; the CLI deadline is 12 hours.
+      await ago(59 * 60_000);
+      expect((await call(token, "GET", `/api/states/s/questions/${id}?waiter=mcp`)).headers.get("X-Question-Status")).toBe("open");
+      await ago(12 * 3600_000 - 60_000);
+      expect((await call(token, "GET", `/api/states/s/questions/${id}?waiter=cli`)).headers.get("X-Question-Status")).toBe("open");
+      await ago(12 * 3600_000 + 1000);
+      expect((await call(reader0(), "GET", `/api/states/s/questions/${id}?waiter=cli`)).headers.get("X-Question-Status")).toBe("expired");
       await ago(2 * 3600_000);
       // 2 hours: past the MCP deadline, not the CLI one.
       const cli = await (await call(token, "GET", `/api/states/s/questions/${id}?waiter=cli`)).json();
@@ -380,7 +393,7 @@ describe("questions", () => {
       expect(await res.text()).toContain("Next: Expired: stop waiting and end the session.");
       const state = await getState(db, "s");
       expect(state.status).toBe("waiting");
-      expect(state.statusNote).toMatch(new RegExp(`^Decide\\.\\n\\n\\(The agent stopped waiting for an answer to question ${id} at \\S+\\. You can still answer`));
+      expect(state.statusNote).toMatch(new RegExp(`^Decide\\.\\n\\n\\(The agent waiting with MCP stopped waiting for an answer to question ${id} at \\S+\\. You can still answer`));
       await call(token, "GET", `/api/states/s/questions/${id}?waiter=mcp`);
       expect((await getState(db, "s")).statusNote).toBe(state.statusNote);
       expect((await getQuestion(db, "s", id)).waitExpiredAt).not.toBeNull();
@@ -390,7 +403,7 @@ describe("questions", () => {
       expect((await call(token, "GET", `/api/states/s/questions/${id}?waiter=mcp`)).headers.get("X-Question-Status")).toBe("answered");
     });
 
-    it("waits in the CLI until the answer comes, and exits 1 when the wait expires", async () => {
+    it("waits in the CLI until the answer comes, and exits 3 when the wait expires", async () => {
       const { app, token, db, id } = await asked();
       let stdout = "";
       let stderr = "";
@@ -429,9 +442,37 @@ describe("questions", () => {
       })).json();
       await db.update(questions).set({ createdAt: new Date(Date.now() - 13 * 3600_000).toISOString() }).where(eq(questions.id, question.id));
       stdout = "";
-      expect(await run(["wait", question.id], io)).toBe(1);
+      expect(await run(["wait", question.id], io)).toBe(3);
       expect(stdout).toContain(`# Question ${question.id} (expired)`);
       expect(stderr).toBe("");
+    });
+
+    it("tries again in dura wait when the server cannot be reached or fails, but not on a 4xx", async () => {
+      const { app, token, db, id } = await asked();
+      let stderr = "";
+      let calls = 0;
+      const io: Io = {
+        env: { DURA_URL: "http://localhost", DURA_TOKEN: token, DURA_STATE: "s" },
+        fetch: async (url, init) => {
+          calls++;
+          if (calls === 1) throw new TypeError("fetch failed");
+          if (calls === 2) return new Response("Bad gateway", { status: 502 });
+          if (calls === 3) await answerQuestion(db, "s", id, [{ choice: 0 }, { choice: 0 }], "owner");
+          return app.request(url, init) as unknown as Promise<Response>;
+        },
+        readStdin: async () => "",
+        readFile: async () => "",
+        stdout: () => {},
+        stderr: (t) => (stderr += t),
+        sleep: async () => {},
+      };
+      expect(await run(["wait", id], io)).toBe(0);
+      expect(calls).toBe(3);
+      expect(stderr).toContain("Could not reach http://localhost: fetch failed; trying again in 10 s.");
+      expect(stderr).toContain("http_502 (HTTP 502); trying again in 10 s.");
+      stderr = "";
+      expect(await run(["wait", "q_nope"], { ...io, fetch: (url, init) => app.request(url, init) as unknown as Promise<Response> })).toBe(1);
+      expect(stderr).toContain("question_not_found (HTTP 404)");
     });
 
     it("waits over MCP with wait_for_answer, and reads at once with get_question", async () => {

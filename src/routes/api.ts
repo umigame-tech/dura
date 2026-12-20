@@ -233,6 +233,7 @@ const handlers: Handlers = {
       wait: optInt(input, "wait"),
       waiter,
       mayWrite: canWrite(actor, id),
+      signal: c.req.raw.signal,
     });
     c.header("X-Question-Status", status);
     if (wantsMarkdown(c)) {

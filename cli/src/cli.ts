@@ -23,6 +23,9 @@ export const VERSION = version;
 
 export class CliError extends Error {}
 
+/** The server could not be reached (`dura wait` tries again). */
+class NetworkError extends CliError {}
+
 interface Config {
   url: string;
   /** Absent only for commands that read public endpoints (guide). */
@@ -71,7 +74,7 @@ class Client {
       });
     } catch (err) {
       const cause = err instanceof Error ? ((err.cause as Error | undefined)?.message ?? err.message) : String(err);
-      throw new CliError(`Could not reach ${this.config.url}: ${cause}`);
+      throw new NetworkError(`Could not reach ${this.config.url}: ${cause}`);
     }
     if (init.binary && res.ok) return { res, text: "", bytes: new Uint8Array(await res.arrayBuffer()) };
     const text = await res.text();
@@ -146,6 +149,9 @@ function hint(err: ResponseError, ctx: { summary?: boolean; name?: string; state
 }
 
 const MD = { Accept: "text/markdown" };
+
+/** How many failed requests in a row `dura wait` tolerates (at WAIT.cliIntervalSeconds apart). */
+const POLL_FAILURES = 30;
 
 /** A CLI command made from an operation of the spec. */
 interface Command {
@@ -464,15 +470,28 @@ export async function run(argv: string[], io: Io): Promise<number> {
         headers,
         binary: op.response === "bytes",
       });
-    let res = await send();
+    let res: Awaited<ReturnType<typeof send>>;
     if (cmd.poll) {
-      // Until the question is answered, closed or expired; the server judges the deadline.
+      // Until the question is answered, closed or expired; the server judges the deadline. A wait lasts hours, so an
+      // unreachable server or a 5xx / 429 is tried again on the next tick (up to POLL_FAILURES times in a row).
       const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-      while (res.res.headers.get("X-Question-Status") === "open") {
-        await sleep(WAIT.cliIntervalSeconds * 1000);
-        res = await send();
+      const interval = WAIT.cliIntervalSeconds * 1000;
+      let failures = 0;
+      for (;;) {
+        try {
+          res = await send();
+        } catch (err) {
+          const transient = err instanceof NetworkError || (err instanceof ResponseError && (err.status >= 500 || err.status === 429));
+          if (!transient || ++failures >= POLL_FAILURES) throw err;
+          io.stderr(`dura: ${err instanceof ResponseError ? `${err.body.code} (HTTP ${err.status})` : err.message}; trying again in ${WAIT.cliIntervalSeconds} s.\n`);
+          await sleep(interval);
+          continue;
+        }
+        failures = 0;
+        if (res.res.headers.get("X-Question-Status") !== "open") break;
+        await sleep(interval);
       }
-    }
+    } else res = await send();
     if (res.bytes) {
       const output = str("output")!;
       if (!io.writeBytes) throw new CliError("This build of the CLI cannot write binary data.");
@@ -487,8 +506,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
     if (output) output(res, io, print);
     else if (written) io.stderr(`${written}\n`);
     else print(res.text);
-    // `dura wait` succeeds only with an answer, so a script can tell an expired or closed question apart.
-    if (cmd.poll && res.res.headers.get("X-Question-Status") !== "answered") return 1;
+    // `dura wait` exits 0 only with an answer, and 3 for a closed or expired question (1 and 2 are errors).
+    if (cmd.poll && res.res.headers.get("X-Question-Status") !== "answered") return 3;
     return 0;
   } catch (err) {
     if (err instanceof CliError) {

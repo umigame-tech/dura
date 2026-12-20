@@ -568,21 +568,50 @@ export function journalEntryMarkdown(stateId: string, e: JournalEntry, maxChars?
   return lines.join("\n");
 }
 
-/** A page of entries, newest first, for the web UI. The REST API keeps the oldest-first `listJournal`. */
-// Offset paging shifts when entries are appended while someone is paging, so an entry can show on two pages.
-// The UI pages by number (?jpage=), which is fine for reading; a seq cursor (seq < before) would avoid the shift.
+/** Where a page of the web UI's journal starts: entries below `before`, entries above `after`, or the newest. */
+export type JournalCursor = { before: number } | { after: number } | undefined;
+
+/**
+ * A page of entries, newest first, for the web UI. The REST API keeps the oldest-first `listJournal`.
+ * The page is fixed by a seq cursor, not an offset, so entries appended while someone is paging do not
+ * shift it. `before` gives the newest `limit` entries below it; `after` gives the oldest `limit` entries
+ * above it, or the newest page when no more than `limit` remain above it, which can repeat entries of
+ * the page the reader came from (nothing is skipped). The returned `cursor` is undefined when the page
+ * is the newest one, so links from it do not keep a cursor that later entries would leave behind.
+ * `newer` and `older` say whether entries remain on either side of the page.
+ */
 export async function journalPage(
   db: DB,
   stateId: string,
-  opts: { limit: number; offset: number },
-): Promise<JournalEntry[]> {
-  return db
-    .select()
-    .from(journalEntries)
-    .where(eq(journalEntries.stateId, stateId))
-    .orderBy(desc(journalEntries.seq))
-    .limit(opts.limit)
-    .offset(opts.offset);
+  opts: { limit: number; cursor: JournalCursor },
+): Promise<{ entries: JournalEntry[]; cursor: JournalCursor; newer: boolean; older: boolean }> {
+  const ofState = eq(journalEntries.stateId, stateId);
+  const exists = async (where: SQL) =>
+    (await db.select({ seq: journalEntries.seq }).from(journalEntries).where(and(ofState, where)).limit(1)).length > 0;
+  let { cursor } = opts;
+  if (cursor && "after" in cursor) {
+    const rows = await db
+      .select()
+      .from(journalEntries)
+      .where(and(ofState, gt(journalEntries.seq, cursor.after)))
+      .orderBy(asc(journalEntries.seq))
+      .limit(opts.limit + 1);
+    if (rows.length > opts.limit) {
+      const entries = rows.slice(0, opts.limit).reverse();
+      return { entries, cursor, newer: true, older: await exists(lt(journalEntries.seq, entries.at(-1)!.seq)) };
+    }
+    cursor = undefined;
+  }
+  // Both the newest page and a `before` page are the newest entries below a seq.
+  const { entries, olderBefore } = await listJournalBefore(db, stateId, {
+    before: cursor?.before ?? Number.MAX_SAFE_INTEGER,
+    limit: opts.limit,
+  });
+  // A cursor whose page is empty (below the first entry) shows the newest page.
+  if (entries.length === 0 && cursor) return journalPage(db, stateId, { limit: opts.limit, cursor: undefined });
+  entries.reverse();
+  const newer = cursor !== undefined && (await exists(gt(journalEntries.seq, entries[0]!.seq)));
+  return { entries, cursor: newer ? cursor : undefined, newer, older: olderBefore !== null };
 }
 
 export async function countJournal(db: DB, stateId: string): Promise<number> {

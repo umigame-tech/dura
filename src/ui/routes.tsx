@@ -18,6 +18,7 @@ import {
   findSummary,
   getSection,
   getState,
+  type JournalCursor,
   journalPage,
   listRevisions,
   listSections,
@@ -123,10 +124,11 @@ async function form(c: Context<AppEnv>): Promise<Record<string, string>> {
   return out;
 }
 
-const stateUrl = (id: string, section?: string, jpage = 1) => {
+const stateUrl = (id: string, section?: string, cursor?: JournalCursor) => {
   const q = new URLSearchParams();
   if (section) q.set("section", section);
-  if (jpage > 1) q.set("jpage", String(jpage));
+  if (cursor && "before" in cursor) q.set("jbefore", String(cursor.before));
+  if (cursor && "after" in cursor) q.set("jafter", String(cursor.after));
   return `/s/${encodeURIComponent(id)}${q.size ? `?${q}` : ""}`;
 };
 const sectionUrl = (id: string, name: string, suffix = "") =>
@@ -212,9 +214,16 @@ ui.get("/s/:id", async (c) => {
   const id = c.req.param("id");
   const state = await getState(db, id);
   const [sections, total, summary] = await Promise.all([listSections(db, id), countJournal(db, id), findSummary(db, id)]);
-  const pages = Math.max(Math.ceil(total / JOURNAL_PAGE), 1);
-  const jpage = Math.min(Math.max(Number.parseInt(c.req.query("jpage") ?? "", 10) || 1, 1), pages);
-  const journal = await journalPage(db, id, { limit: JOURNAL_PAGE, offset: (jpage - 1) * JOURNAL_PAGE });
+  // A cursor that is not a positive integer shows the newest page, as journalPage does for one whose page is empty.
+  const seqParam = (name: string) => {
+    const n = Number(c.req.query(name) ?? "");
+    return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  };
+  const [jbefore, jafter] = [seqParam("jbefore"), seqParam("jafter")];
+  const requested: JournalCursor =
+    jbefore !== undefined ? { before: jbefore } : jafter !== undefined ? { after: jafter } : undefined;
+  const journal = await journalPage(db, id, { limit: JOURNAL_PAGE, cursor: requested });
+  const { entries, cursor: jcursor } = journal;
   const preferred = ["goal", "plan", "design", "tasks"];
   sections.sort((a, b) => {
     const [ia, ib] = [preferred.indexOf(a.name), preferred.indexOf(b.name)];
@@ -261,7 +270,7 @@ ui.get("/s/:id", async (c) => {
 
       <nav class="tabs">
         {sections.map((s) => (
-          <a href={stateUrl(id, s.name, jpage)} class={s === current ? "current" : ""}>
+          <a href={stateUrl(id, s.name, jcursor)} class={s === current ? "current" : ""}>
             {s.name}
           </a>
         ))}
@@ -281,9 +290,9 @@ ui.get("/s/:id", async (c) => {
           <Markdown source={summary.content} />
         </details>
       )}
-      {journal.length === 0 && <p class="muted">No journal entries yet.</p>}
+      {entries.length === 0 && <p class="muted">No journal entries yet.</p>}
       <ol class="journal">
-        {journal.map((e) => (
+        {entries.map((e) => (
           <li class={e.kind} id={`j${e.seq}`}>
             <div class="entry-head">
               #{e.seq} <span class="kind">{e.kind}</span> by {e.actor} · <Time iso={e.createdAt} />
@@ -292,13 +301,21 @@ ui.get("/s/:id", async (c) => {
           </li>
         ))}
       </ol>
-      {pages > 1 && (
+      {(journal.newer || journal.older) && (
         <nav class="pager">
-          {jpage > 1 ? <a href={`${stateUrl(id, sectionParam, jpage - 1)}#journal`}>← Newer</a> : <span />}
+          {journal.newer ? (
+            <a href={`${stateUrl(id, sectionParam, { after: entries[0]!.seq })}#journal`}>← Newer</a>
+          ) : (
+            <span />
+          )}
           <span class="muted">
-            Page {jpage} of {pages} · {total} entries
+            #{entries[0]!.seq}–#{entries.at(-1)!.seq} · {total} entries
           </span>
-          {jpage < pages ? <a href={`${stateUrl(id, sectionParam, jpage + 1)}#journal`}>Older →</a> : <span />}
+          {journal.older ? (
+            <a href={`${stateUrl(id, sectionParam, { before: entries.at(-1)!.seq })}#journal`}>Older →</a>
+          ) : (
+            <span />
+          )}
         </nav>
       )}
       <details>

@@ -902,6 +902,67 @@ describe("web UI", () => {
     expect((await call(token, "GET", second.url)).status).toBe(200);
   });
 
+  it("shows connected states on both pages and lets the human connect, edit and remove them", async () => {
+    const { app, get, post, tokenFor, call } = await loggedIn();
+    await post("/states", { title: "Phase 1", id: "p1" });
+    await post("/states", { title: "Phase <2>", id: "p2" });
+    await post("/states", { title: "Other", id: "other" });
+    expect(await (await get("/s/p1")).text()).toContain('href="/s/p1/connections"');
+    const empty = await (await get("/s/p1/connections")).text();
+    expect(empty).toContain("No connections yet.");
+    expect(empty).toContain('<option value="p2">Phase &lt;2&gt; (p2)</option>');
+    expect(empty).not.toContain('<option value="p1">');
+
+    // Choosing the state first puts both titles in the labels.
+    const step2 = await (await get("/s/p1/connections?other=p2")).text();
+    expect(step2).toContain("Seen from “Phase 1”, what is “Phase &lt;2&gt;”?");
+    expect(step2).toContain("Seen from “Phase &lt;2&gt;”, what is “Phase 1”?");
+    expect(step2).toContain('<input type="hidden" name="other" value="p2"');
+    expect(await (await get("/s/p1/connections?other=p1")).text()).toContain("cannot be connected");
+
+    const created = await post("/s/p1/connections", { other: "p2", description: "The next phase\r\nline 2", otherDescription: "The previous phase" });
+    expect(created.headers.get("Location")).toBe("/s/p1/connections?done=created#connection-p2");
+    const token = await tokenFor("agent");
+    const fromP2 = (await (await call(token, "GET", "/api/states/p2/connections")).json()) as { connections: { description: string; createdBy: string }[] };
+    expect(fromP2.connections[0]).toMatchObject({ description: "The previous phase", createdBy: "human" });
+
+    // Each state's page links to the other, with what the other is to it.
+    const p1 = await (await get("/s/p1")).text();
+    expect(p1).toContain('<a href="/s/p2" class="title">Phase &lt;2&gt;</a>');
+    expect(p1).toContain("The next phase\nline 2");
+    expect(p1).not.toContain("The previous phase");
+    const p2 = await (await get("/s/p2")).text();
+    expect(p2).toContain('<a href="/s/p1" class="title">Phase 1</a>');
+    expect(p2).toContain("The previous phase");
+    // A connected state is no longer offered.
+    const manage = await (await get("/s/p1/connections?done=created")).text();
+    expect(manage).toContain("Connected the states.");
+    expect(manage).not.toContain('<option value="p2">');
+    expect((await post("/s/p1/connections", { other: "p2", description: "a", otherDescription: "b" })).status).toBe(409);
+    expect((await post("/s/p1/connections", { other: "other", description: " ", otherDescription: "b" })).status).toBe(400);
+
+    // Edit both descriptions from p2's side.
+    const saved = await post("/s/p2/connections/p1", { description: "Phase one", otherDescription: "Phase two" });
+    expect(saved.headers.get("Location")).toBe("/s/p2/connections?done=saved#connection-p1");
+    expect(await (await get("/s/p1")).text()).toContain("Phase two");
+    expect(await (await get("/s/p2")).text()).toContain("Phase one");
+
+    const removed = await post("/s/p2/connections/p1/delete", {});
+    expect(removed.headers.get("Location")).toBe("/s/p2/connections?done=deleted");
+    expect(await (await get("/s/p1")).text()).not.toContain("connection-list");
+    expect((await post("/s/p2/connections/p1/delete", {})).status).toBe(404);
+    expect((await post("/s/p2/connections/p1", { description: "a", otherDescription: "b" })).status).toBe(404);
+    expect((await get("/s/nope/connections")).status).toBe(404);
+
+    // Agents cannot use these forms: they need the owner's session.
+    const asAgent = await app.request("/s/p1/connections", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ other: "p2", description: "a", otherDescription: "b" }).toString(),
+    });
+    expect(asAgent.status).toBe(401);
+  });
+
   it("tells the human when a deleted image's bytes stay behind, and hides deleting without image storage", async () => {
     const store = memoryImageStore();
     const { db, get, post } = await loggedIn({ images: { ...store, delete: () => Promise.reject(new Error("R2 is down")) } });

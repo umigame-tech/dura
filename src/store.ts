@@ -81,14 +81,16 @@ export async function createState(
 
   // A generated id can be taken by a concurrent create between the lookup and the insert: then the next free one is tried.
   const base = slugify(title) || "state";
-  for (let attempt = 1; ; attempt++) {
+  for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     const candidate = await uniqueSlug(db, base);
     try {
       return await insertState(db, candidate, title, input, actor);
     } catch (err) {
-      if (attempt >= WRITE_ATTEMPTS || !(err instanceof ApiError && err.code === "already_exists")) throw err;
+      if (!(err instanceof ApiError && err.code === "already_exists")) throw err;
     }
   }
+  // Every attempt lost. The caller did not choose the id, so it is told to retry rather than that the id exists.
+  throw new ApiError(503, "busy", "Could not create the state because of heavy concurrent writes. Please retry.");
 }
 
 async function insertState(

@@ -941,6 +941,25 @@ describe("web UI", () => {
     expect((await post("/s/p1/connections", { other: "p2", description: "a", otherDescription: "b" })).status).toBe(409);
     expect((await post("/s/p1/connections", { other: "other", description: " ", otherDescription: "b" })).status).toBe(400);
 
+    // The edit form on each side holds the descriptions as that side sees them.
+    const manageP2 = await (await get("/s/p2/connections")).text();
+    expect(manageP2).toMatch(/Seen from “Phase &lt;2&gt;”, what is “Phase 1”\?\s*<textarea name="description"[^>]*>The previous phase<\/textarea>/);
+    expect(manageP2).toMatch(/Seen from “Phase 1”, what is “Phase &lt;2&gt;”\?\s*<textarea name="otherDescription"[^>]*>The next phase\nline 2<\/textarea>/);
+
+    // Saving one changed description keeps the other as it is now, though an agent changed it after the page was shown.
+    await call(token, "PATCH", "/api/states/p1/connections/p2", { description: "Changed by the agent" });
+    await post("/s/p2/connections/p1", {
+      description: "Edited by the human",
+      descriptionWas: "The previous phase",
+      otherDescription: "The next phase\nline 2",
+      otherDescriptionWas: "The next phase\nline 2",
+    });
+    expect(await (await get("/s/p1")).text()).toContain("Changed by the agent");
+    expect(await (await get("/s/p2")).text()).toContain("Edited by the human");
+    const unchanged = await post("/s/p2/connections/p1", { description: "x", descriptionWas: "x", otherDescription: "y", otherDescriptionWas: "y" });
+    expect(unchanged.headers.get("Location")).toBe("/s/p2/connections?done=saved#connection-p1");
+    expect(await (await get("/s/p2")).text()).toContain("Edited by the human");
+
     // Edit both descriptions from p2's side.
     const saved = await post("/s/p2/connections/p1", { description: "Phase one", otherDescription: "Phase two" });
     expect(saved.headers.get("Location")).toBe("/s/p2/connections?done=saved#connection-p1");
@@ -952,6 +971,7 @@ describe("web UI", () => {
     expect(await (await get("/s/p1")).text()).not.toContain("connection-list");
     expect((await post("/s/p2/connections/p1/delete", {})).status).toBe(404);
     expect((await post("/s/p2/connections/p1", { description: "a", otherDescription: "b" })).status).toBe(404);
+    expect((await post("/s/p2/connections/p1", { description: "a", descriptionWas: "a", otherDescription: "b", otherDescriptionWas: "b" })).status).toBe(404);
     expect((await get("/s/nope/connections")).status).toBe(404);
 
     // Agents cannot use these forms: they need the owner's session.

@@ -16,6 +16,7 @@ import {
   type Connection,
   createConnection,
   deleteConnection,
+  getConnection,
   listConnections,
   updateConnection,
 } from "../connections";
@@ -683,6 +684,8 @@ ui.get("/s/:id/connections", async (c) => {
               </span>
             </div>
             <form class="stack spaced" method="post" action={base}>
+              <input type="hidden" name="descriptionWas" value={conn.description} />
+              <input type="hidden" name="otherDescriptionWas" value={conn.otherDescription} />
               <DescriptionFields self={state} other={conn.other} conn={conn} />
               <div>
                 <button type="submit">Save</button>
@@ -739,6 +742,9 @@ ui.get("/s/:id/connections", async (c) => {
   );
 });
 
+// A description that is only whitespace passes the browser's required check (a textarea takes no pattern) and gets the
+// server's error page, whose back link returns to the form with the text kept, as on the other forms here. Keeping the
+// form on the error page would need a re-rendered form with the posted values, which no form here does yet.
 ui.post("/s/:id/connections", async (c) => {
   const id = c.req.param("id");
   const f = await form(c);
@@ -754,13 +760,17 @@ ui.post("/s/:id/connections", async (c) => {
 ui.post("/s/:id/connections/:other", async (c) => {
   const { id, other } = c.req.param();
   const f = await form(c);
-  await updateConnection(
-    c.get("deps").db,
-    id,
-    other,
-    { description: crlfToLf(f.description ?? ""), otherDescription: crlfToLf(f.otherDescription ?? "") },
-    HUMAN_ACTOR,
-  );
+  // Only the descriptions the human changed are saved, so a description an agent changed while the page was open is
+  // kept unless the human edited that same one (edits are last-write-wins, as in the API).
+  const patch: { description?: string; otherDescription?: string } = {};
+  for (const name of ["description", "otherDescription"] as const) {
+    const value = crlfToLf(f[name] ?? "");
+    const was = f[`${name}Was`];
+    if (was === undefined || value.trim() !== crlfToLf(was).trim()) patch[name] = value;
+  }
+  // Nothing changed: still a 404 for a connection that is gone, as a save would give.
+  if (Object.keys(patch).length === 0) await getConnection(c.get("deps").db, id, other);
+  else await updateConnection(c.get("deps").db, id, other, patch, HUMAN_ACTOR);
   return c.redirect(connectionsUrl(id, `?done=saved#connection-${encodeURIComponent(other)}`));
 });
 

@@ -1,109 +1,109 @@
 ---
 name: pr-review-merge
-description: 実装を終えてコミットした後に使う、作業の最後の仕上げの手順。GitHub Actions の実行回数を抑えるため、PR を作る前にローカルで code-inspection スキルによるレビューと修正を指摘がなくなるまで（最大 3 回）繰り返し、見送りと決めていない P2 の指摘もすべて直してから、一度だけプッシュして PR を作成し、CI が通ったらマージする。ユーザーの判断が必要な場合はその時点で止めて報告する。実装の依頼や、タスクを探して進めるスキルと一緒に指定された場合は、先に実装とコミットを済ませてから、このフローを始める。
+description: Final finishing workflow to run after implementation is complete and committed. To minimize GitHub Actions runs, iterates local reviews via the code-inspection skill and fixes locally until no findings remain (up to 3 rounds)—fixing even non-deferred P2 findings—then pushes once, opens a PR, and merges once CI passes. Stops and reports whenever human judgment is needed. When invoked alongside an implementation request or a task-discovery skill, complete implementation and commit first before starting this flow.
 ---
 
-# ローカルでのレビューから PR のマージまで
+# Local review through PR merge
 
-## 方針
+## Policy
 
-CI（GitHub Actions）は PR へのプッシュのたびに走る。費用を抑えるため、レビューと修正の繰り返しはすべてローカルで行い、プッシュと PR の作成は最後に一度だけ行う。PR 上の CI が走るのは、うまくいけば PR を作成したときの 1 回だけになる。ワークフローが base ブランチへの push でも起動する場合は、マージの後にもう 1 回走るが、これはこの手順では避けられない。
+CI (GitHub Actions) runs on every push to a PR. To keep CI usage low, run the entire review-and-fix loop locally and push and open the PR only once at the end. Ideally, PR CI runs just once when the PR is created. (If workflows also trigger on pushes to the base branch, one additional run happens after merge; this procedure cannot avoid that.)
 
-- 手順 1 から 4 の間は、コミットはしてもプッシュしない。
-- CI でしか分からない失敗を減らすため、プッシュの前に、CI のワークフロー（`.github/workflows/` 以下で PR に対して走るもの）が実行するコマンドをローカルで同じように実行し、通しておく。以下、これを「CI と同じ確認」と呼ぶ。ローカルで実行できないもの（必要なツールがないなど）は、その旨を PR の説明と報告に書く。
+- During steps 1 through 4, commit locally but do not push.
+- To reduce failures that only show up in CI, run the commands executed by the PR workflows under `.github/workflows/` locally before pushing and confirm they pass. Below, this is called "CI-equivalent checks". If any check cannot run locally (e.g., missing tools), note that in the PR description and final report.
 
-## いつ始めるか
+## When to start
 
-このスキルは作業の**最後**に行う仕上げの手順であり、作業の最初に行うものではない。
+This skill is the **final** finishing step, not the starting point of a task.
 
-- 実装の依頼や、タスクを探して進めるスキルと一緒に指定された場合は、まずそちらに従ってタスクを決め、実装し、作業ブランチにコミットする。プッシュと PR の作成はこのスキルの手順 5 で行うので、先にしない。
-- 実装が終わっていない、またはコミットされていない変更が残っている場合は、レビューを始めない。既存の別の PR を探してレビューすることもしない。
-- 現在のブランチが base ブランチ（`main` など）そのものである場合は、作業ブランチを作ってから始める。ローカルの base にプッシュしていないコミットがあると、作業ブランチを作った後もローカルの base は `origin/<base>` より進んだまま残る。ローカルの base を戻すのは取り消しにくい操作なので自分では行わず、完了時または止めたときの報告にその旨を書く。
-- 現在のブランチの PR が既にある場合も、手順 1 から始める。ただし、PR があるとプッシュのたびに CI が走るので、手順 1 から 4 の間はプッシュせず、手順 5 では PR を作らずにまとめて一度だけプッシュする。
+- If invoked together with an implementation request or a task-discovery skill, first choose the task, implement it, and commit to a working branch. Pushing and opening a PR happen in step 5 of this skill, not earlier.
+- Do not start a review if implementation is unfinished or uncommitted changes remain. Do not go looking for another existing PR to review either.
+- If the current branch is the base branch itself (such as `main`), create a working branch before starting. If local base has unpushed commits, local base will remain ahead of `origin/<base>` after creating the working branch; resetting local base is hard to undo, so do not do it yourself—note it in the completion or stop report.
+- If the current branch already has an open PR, still start at step 1. Because each push to an open PR triggers CI, do not push during steps 1 through 4; in step 5, push once without creating a new PR.
 
-## 前提
+## Prerequisites
 
-- GitHub CLI（`gh`）が使え、認証済みであること。
-- base ブランチは、PR がある場合は `gh pr view --json baseRefName` で、ない場合はリポジトリの既定のブランチ（`gh repo view --json defaultBranchRef`）とする。ユーザーから指定があればそれに従う。
+- GitHub CLI (`gh`) is available and authenticated.
+- Determine the base branch via `gh pr view --json baseRefName` if a PR exists, or `gh repo view --json defaultBranchRef` otherwise. If the user specifies a base branch, use that.
 
-## 手順
+## Procedure
 
-### 1. レビューする
+### 1. Review
 
-code-inspection スキルを使ってローカルの変更を検査し、P0、P1、P2 の重大さ付きの指摘を受け取る。
+Inspect local changes using the `code-inspection` skill and obtain findings labeled `P0`, `P1`, and `P2`.
 
-- PR の有無にかかわらず、プッシュしていないコミットを含めて検査するので、検査する範囲はこちらから指定する。`git fetch origin <base>` で base を取得し直し、`git merge-base origin/<base> HEAD` で求めたコミット ID を起点として、`git diff <起点のコミット ID> HEAD` の範囲を渡す。変更の目的（依頼内容、関連するタスク）が分かる場合は、それも渡す。
-- 2 回目以降は、前回からの変更分（前回検査したときの HEAD のコミット ID を起点にした範囲）と、前回の指摘（見送ったものを含む）を渡し、前回の指摘が直っているかも確かめてもらう。
-- 前回の検査の後に base をマージした場合は、前回の HEAD を起点にすると base 側の変更まで範囲に混ざる。その回は前回からの変更分ではなく、上と同じ方法で求め直した起点からの全体の差分を渡す（前回の指摘も渡す）。
+- Whether or not a PR exists, you are inspecting unpushed commits, so specify the scope explicitly: refresh base with `git fetch origin <base>`, compute the base point with `git merge-base origin/<base> HEAD`, and pass the range `git diff <base-commit-id> HEAD`. Pass the goal of the change (request details, related tasks) if known.
+- On round 2 and later, pass the incremental range since the previous inspection (starting from the commit ID of `HEAD` at the previous inspection) along with the previous findings (including deferred ones) so the inspection verifies they are resolved.
+- If base was merged after the previous inspection, diffing from the previous `HEAD` would mix in base-side changes. In that round, pass the full diff from a freshly computed merge-base instead of the incremental diff (still passing the previous findings).
 
-指摘は重大さに応じて次のように扱う。
+Handle findings according to severity:
 
-- **P0（critical）**：必ず修正する。ほかの指摘と直し方が衝突する場合は、P0 の直し方を優先する。
-- **P1（serious）**：必ず修正する。
-- **P2（not urgent）**：必ず修正する。ただし、この変更のスコープから外れる場合は、修正を見送ってよい。見送るときは、その旨を報告に含めるか、該当箇所のコードにコメント（見送った理由と、本来どう直すべきか）を書く。
+- **P0 (critical)**: Must fix. If its fix conflicts with another finding, the P0 fix takes priority.
+- **P1 (serious)**: Must fix.
+- **P2 (not urgent)**: Must fix, unless it is outside the scope of this change, in which case it may be deferred. When deferring a P2, either include the reason in the report or leave a comment in the relevant code explaining why it was deferred and how it should properly be fixed.
 
-「差分外の既存の問題」として報告されたものは、この変更では修正しない。P0 のものがあれば止めて報告し、P1 と P2 のものは完了時または止めたときの報告に含める。検査できなかった観点があると報告された場合は、その観点を自分で検査してから次に進む。
+Do not fix items reported as "pre-existing issues outside the diff" as part of this change. If any pre-existing issue is P0, stop and report; include P1 and P2 pre-existing issues in the completion or stop report. If any perspective could not be inspected, inspect that perspective yourself before moving on.
 
-### 2. 次に進む先を決める
+### 2. Decide the next step
 
-- P0 または P1 で要判断の印が付いた指摘が 1 件でもあれば、修正もプッシュもせずに止めて報告する。
-- P2 で要判断の印が付いた指摘は、この変更のスコープから外れるなら見送って報告に含めてよい。スコープ内なら止めて報告する。
-- 修正する指摘（P0、P1、見送らない P2。前回までに見送り済みの P2 のうち、重大さを付け直されていないものは除く）も、見送りのために書くコメントもなければ、手順 4 へ進む。
-- どちらかがあれば手順 3 へ進む。
+- If even one P0 or P1 finding is marked "needs decision", stop and report without fixing or pushing.
+- For a P2 finding marked "needs decision", you may defer it and include it in the report if it is out of scope; if it is in scope, stop and report.
+- If there are no findings to fix (P0, P1, or non-deferred P2—excluding previously deferred P2s whose severity has not been re-evaluated) and no deferral comments to add, proceed to step 4.
+- Otherwise, proceed to step 3.
 
-### 3. 修正する
+### 3. Fix
 
-P0、P1 の指摘をすべて直し、P2 の指摘は直すか、手順 1 のとおりに見送る。
+Fix all P0 and P1 findings, and fix or defer P2 findings per step 1.
 
-- 直し方が衝突する指摘は、重大さの高いほう（特に P0）を優先し、それと両立する形でほかの指摘を直す。両立できない低いほうの指摘は、理由を記録して見送る（P1 を見送る必要がある場合は、要判断として止めて報告する）。
-- P2 を見送るためにコードへコメントを書いた場合は、それも修正の一部としてコミットする。
-- 修正後、CI と同じ確認を実行し、通ることを確かめる。
-- コミットし（プッシュはしない）、手順 1 に戻る。
-- レビューと修正の繰り返しは最大 3 回とする。手順 4、手順 6、手順 7 から手順 1 に戻った回も、この回数に含める。3 回目の修正の後のレビューでも、P0 または P1 の指摘か、見送りの記録がない P2 の指摘が残る場合は止めて報告する。指摘が残っていなくても、4 回目の戻りが必要になった場合は、それ以上進めずに止めて報告する。
+- When fixes conflict, prioritize the higher-severity finding (especially P0) and adjust other fixes to stay compatible. If a lower-severity finding cannot be reconciled, record the reason and defer it (if a P1 would have to be deferred, treat it as "needs decision" and stop and report).
+- If you added code comments for deferred P2s, commit them as part of the fix.
+- After fixing, run the CI-equivalent checks and confirm they pass.
+- Commit (do not push) and return to step 1.
+- Limit the review-and-fix loop to at most 3 rounds. Returns to step 1 from steps 4, 6, and 7 also count toward this limit. If the review after the 3rd fix still has P0/P1 findings or unrecorded P2 findings, stop and report. Even if no findings remain, if a 4th return to step 1 would be needed, stop and report rather than continuing.
 
-### 4. プッシュの前に確かめる
+### 4. Verify before pushing
 
-手順 2 で修正するものがないと決めた後、プッシュの前に次を順に確かめる。戻り先は項目ごとに書いたとおりとし、手順 1 に戻った場合は手順 3 の回数に含める。
+After step 2 determines nothing remains to fix, verify the following in order before pushing. Follow the return target specified on each item (any return to step 1 counts toward the limit in step 3):
 
-- 手順 2 で判断したレビューが、今の HEAD を検査したものである。その後にコミットした変更があれば、手順 1 に戻ってその分を検査する。
-- `git fetch origin <base>` で取得し直した base と競合しない（`git merge-tree --write-tree origin/<base> HEAD` などで確かめる）。競合する場合は、base をマージして機械的に解決できるならそうしてコミットし、手順 1 に戻る。解決に判断が要る場合は止めて報告する。まだプッシュしていないブランチでも、履歴の書き換え（rebase）はしない。
-- CI と同じ確認がローカルで通る。通らなければ原因を直してコミットし、手順 3 の最後と同じく手順 1 に戻る。
+- The review evaluated in step 2 inspected the current `HEAD`. If any commits were made after it, return to step 1 to inspect them.
+- There are no conflicts with a freshly fetched `origin/<base>` (`git fetch origin <base>`, checked with `git merge-tree --write-tree origin/<base> HEAD` or equivalent). If there are conflicts and they can be resolved mechanically by merging base, do so, commit, and return to step 1. If resolving them requires judgment, stop and report. Never rewrite history (`rebase`), even on an unpushed branch.
+- CI-equivalent checks pass locally. If they fail, fix the cause, commit, and return to step 1 just as at the end of step 3.
 
-### 5. プッシュして PR を作成する
+### 5. Push and create a PR
 
-- 作業ブランチをプッシュする（`git push -u origin <branch>`）。拒否された場合（同名のブランチがリモートに別の履歴で既にあるなど）は、force push をせずに止めて報告する。認証やネットワークの失敗は、原因を確かめて 1 回だけ再試行し、それでも失敗すれば止めて報告する。
-- PR がなければ `gh pr create` で作成する。説明には、変更の目的と内容、ローカルでレビューと修正を繰り返した回数（手順 3 で数える回数）、見送った P2 の指摘とその理由、ローカルで実行できなかった確認を書く。作成に失敗した場合は、`gh pr view` で PR ができていないかを確かめ、できていればそれを使う。できていなければ 1 回だけ再試行し、それでも失敗すれば止めて報告する。
-- PR が既にある場合は、プッシュだけを行う。
+- Push the working branch (`git push -u origin <branch>`). If rejected (e.g., a remote branch with the same name has different history), do not force push—stop and report. On authentication or network errors, check the cause and retry once; if it still fails, stop and report.
+- If no PR exists, create one with `gh pr create`. In the description, include: the goal and summary of changes, the number of local review-and-fix rounds (as counted in step 3), any deferred P2 findings with reasons, and any checks that could not be run locally. If creation fails, check `gh pr view` to see whether the PR was actually created and use it if so; otherwise retry once, and if it still fails, stop and report.
+- If a PR already exists, only push.
 
-### 6. CI を待つ
+### 6. Wait for CI
 
-`gh pr checks --watch` で完了を待つ。PR を作成した直後はチェックがまだ登録されておらず、何も報告されないまま終わることがある。チェックが 1 件も報告されない場合は、少し待ってから確かめ直す。それでもワークフローが起動していなければ、マージせずに止めて報告する。
+Wait for completion with `gh pr checks --watch`. Immediately after creating a PR, checks may not yet be registered and the command can exit without reporting any checks. If zero checks are reported, wait briefly and check again; if workflows still have not started, do not merge—stop and report.
 
-- 失敗したら原因を調べ、ローカルで修正してコミットし、手順 1 に戻る。手順 1 から 4 を経て、まとめて一度だけプッシュする。この修正も手順 3 の回数に含める。CI と同じ確認で見つけられなかった原因であれば、報告に含める。
-- 失敗の原因がこの変更と無関係（不安定なテスト、インフラ障害など）と判断できる場合は、再実行を 1 回だけ試す。それでも失敗すれば止めて報告する。
+- If CI fails, investigate, fix locally, commit, and return to step 1. Go through steps 1–4 and push once as a batch (this fix counts toward the limit in step 3). If CI caught something that the local CI-equivalent checks missed, note that in the report.
+- If the failure is clearly unrelated to this change (flaky test, infrastructure outage, etc.), rerun once. If it still fails, stop and report.
 
-### 7. マージする
+### 7. Merge
 
-チェックが 1 件以上報告され、そのすべてが通っていればマージする。指摘の扱いは、手順 2 と手順 4 で確かめたとおりである。
+Once at least one check is reported and all checks pass, merge the PR (findings have already been handled per steps 2 and 4).
 
-- マージ方式はリポジトリで許可されている方式に従う。指定がなければ squash とする（`gh pr merge --squash`）。
-- PR の作成後に base が進んでコンフリクトが起きた場合は、機械的に解決できるならローカルで base をマージして解消し、手順 1 に戻る（この戻りも手順 3 の回数に含める）。解決に判断が要る場合は止めて報告する。
-- ブランチ保護で人の承認が必要な場合は、マージを試みずに止めて報告する。
+- Use a merge method allowed by the repository; default to squash (`gh pr merge --squash`) if unspecified.
+- If base advanced after PR creation and caused conflicts, merge base locally to resolve them if mechanical and return to step 1 (counts toward the limit in step 3). If resolution requires judgment, stop and report.
+- If branch protection requires human approval, do not attempt to merge—stop and report.
 
-## 止めて報告する場合
+## When to stop and report
 
-次のどれかにあたるときは、それ以上進めずにユーザーに報告する。
+Stop and report to the user if any of the following occur:
 
-- P0 または P1、あるいはスコープ内の P2 で要判断の印が付いた指摘がある。
-- P0 と衝突して P1 を見送る必要がある。
-- 差分外の既存の問題に P0 のものがある。
-- 繰り返しの上限に達した。
-- CI の失敗を解消できない。
-- 人の承認が必要、または解決に判断を要するコンフリクトがある。
-- 履歴の書き換え（force push や rebase）やブランチ・データの削除など、取り消しにくい操作が必要になる。
+- Any P0, P1, or in-scope P2 finding is marked "needs decision".
+- A P1 finding would have to be deferred due to a conflict with a P0.
+- A pre-existing issue outside the diff is P0.
+- The iteration limit has been reached.
+- A CI failure cannot be resolved.
+- Human approval is required, or merge conflicts require judgment to resolve.
+- An irreversible or destructive operation is required (rewriting history via force push or rebase, deleting branches or data, etc.).
 
-報告には、PR の URL（作成済みの場合）、残っている指摘とその重大さ、止めた理由、ユーザーに決めてほしいことを含める。
+In the report, include the PR URL (if created), remaining findings with their severities, why you stopped, and what decision you need from the user.
 
-## 完了時の報告
+## Completion report
 
-マージしたら、PR の URL、レビューと修正を繰り返した回数（手順 3 で数える回数）、PR 上で CI を実行した回数（再実行を含む。マージ後に base で走る分は含めない）、直した指摘の要約（重大さごと）、見送った P2 の指摘とその理由（コードにコメントを書いた場合はその場所）を簡潔に報告する。
+Once merged, briefly report: the PR URL, the number of local review-and-fix rounds (as counted in step 3), the number of PR CI runs (including reruns, excluding post-merge runs on base), a summary of fixed findings by severity, and any deferred P2 findings with their reasons (including file/line if code comments were added).

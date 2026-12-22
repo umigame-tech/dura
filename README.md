@@ -1,136 +1,136 @@
 # dura
 
-AI エージェントのループ（オーケストレーターとサブエージェント）が共有する「作業状態」を、セッションの外に置いておくためのサーバーです。
-REST API を正本とし、Web UI と CLI はその上に載る公式クライアントです。
+A server that keeps the shared working state of AI agent loops (an orchestrator and its sub-agents) outside of any single session.
+The REST API is the source of truth, with the Web UI and CLI built on top as official clients.
 
-## 考え方
+## Concepts
 
-1 つの作業を **State** と呼び、その中身を 2 種類に分けて持ちます。
+A unit of work is called a **State**, and its contents are split into two kinds:
 
-| 種類 | 用途 | 書き方 |
+| Kind | Purpose | How it is written |
 | --- | --- | --- |
-| **セクション** | `goal` / `plan` / `design` / `tasks` など、名前を自由に決められる Markdown 文書です | 上書きします。version による楽観ロックを使い、更新のたびに全文スナップショットを revision として残します |
-| **ジャーナル** | `report` / `decision` / `note` などの記録です | 追記だけを行います。seq はサーバーが採番するので、並列に書いても衝突しません |
+| **Sections** | Arbitrarily named Markdown documents such as `goal`, `plan`, `design`, and `tasks` | Overwritten. Uses optimistic locking by version, keeping a full-text snapshot as a revision on every update |
+| **Journal** | Append-only entries such as `report`, `decision`, and `note` | Append-only. The server assigns `seq`, so concurrent writes never conflict |
 
-ジャーナルが長くなったら、オーケストレーターが**再開用の要約**（State ごとに 1 つ）を書きます。要約は本文と「ジャーナルの何番まで反映したか」（`coveredThroughSeq`）を 1 つの版として保存し、セクションと同じく version で楽観ロックします。新しいセッションは要約と、それより後のジャーナルだけを読めば作業を再開できます。
+When the journal grows long, the orchestrator writes a **resume summary** (one per state). The summary stores both the text and how far through the journal it reflects (`coveredThroughSeq`) as a single version, with optimistic locking by version just like sections. A new session only needs to read the summary and the journal entries after it to resume work.
 
-新しいセッションは、次の順に読んで作業を再開します（手順の正本は `/api/guide` の Reading です）。
+A new session resumes work by reading in the following order (the canonical procedure is under `Reading` in `/api/guide`):
 
-1. 要約を読み、反映済みの seq（`C`、要約がなければ 0）を確かめる
-2. セクションと、`C` より後のジャーナルをすべて読む（1 ページ 100 件・本文 2000 文字までを目安に、未読がなくなるまでページを進める）
-3. `C` 以前の経緯は、必要なときだけ検索や `before` でさかのぼる
+1. Read the summary and check its covered seq (`C`, or `0` if there is no summary)
+2. Read the sections and every journal entry after `C` (paging through about 100 entries at up to 2000 characters per body until no unread entries remain)
+3. Look back at history before `C` only when needed, using search or `before`
 
-前のセッションで覚えた seq からではなく、必ず要約から読み始めます。要約がない State や未読が多い State では、1 ページ読むごとにオーケストレーターが要約を更新するので、途中で中断しても読んだ分を失わず、全履歴を一度に読み込まずに済みます。
+Always start from the summary, not from a seq remembered from an earlier session. For a state with no summary yet or many unread entries, the orchestrator updates the summary after each page so that work is not lost if the session is interrupted and the entire history does not have to be loaded at once.
 
-**画像**（PNG / JPEG / WebP / GIF、1 枚 10 MB まで）は State に属し、セクション・ジャーナル・要約・status note の Markdown から `![説明](/api/states/:id/images/:imageId)` で表示します。エージェントは CLI の `dura image put` や MCP の `upload_image` で、人間は Web UI の入力欄への貼り付け・ドラッグ＆ドロップか、入力欄の下の「Add image」ボタン（スマートフォンではカメラも選べます）でアップロードします。ボタンは JavaScript が動くときだけ出し、動かないときも画像なしで操作できます。State の画面の「Images」から、その State の画像の一覧と参照用の Markdown を見られます。画像は自動では消さず（古い版やジャーナルが参照し続けるため）、誤ってアップロードした画像は、この一覧から人間だけが削除できます。
+**Images** (PNG, JPEG, WebP, or GIF, up to 10 MB each) belong to a state and are embedded in Markdown across sections, journal entries, the summary, and status notes as `![alt](/api/states/:id/images/:imageId)`. Agents upload images with the `dura image put` CLI command or the `upload_image` MCP tool; humans upload them in the Web UI by pasting, dragging and dropping into the input field, or using the "Add image" button below it (which also offers the camera on smartphones). The button is shown only when JavaScript is enabled, and everything else continues to work without JavaScript. From the state's "Images" page, you can browse the state's images and copy their Markdown references. Images are never deleted automatically (earlier revisions and journal entries may still reference them), and only a human can delete an image uploaded by mistake from that list.
 
-サブエージェントはジャーナルに `report` を追記するだけにして、セクションの更新はオーケストレーターが担います。
-こうすると追記同士は競合しないため、ロックや claim の仕組みが要りません。
+Sub-agents only append `report` entries to the journal, while the orchestrator handles section updates.
+Because appends never conflict with each other, no locking or claim mechanism is needed.
 
-State の status は `active` / `waiting` / `completed` / `abandoned` の 4 つです。
-`waiting`（人間の判断待ち）か `completed` に変わると、Web Push と Webhook で通知します。
+A state's status is one of `active`, `waiting`, `completed`, or `abandoned`.
+When it changes to `waiting` (awaiting a human decision) or `completed`, dura sends notifications via Web Push and Webhooks.
 
 ## API
 
 ```
-GET     /api/states                                   一覧（?status=）
-POST    /api/states                                   作成 {id?, title, status?, statusNote?, sections?}
-GET     /api/states/:id                               State・要約・全セクション・ジャーナル（?after=, ?limit=, ?maxChars=）
+GET     /api/states                                   List states (?status=)
+POST    /api/states                                   Create a state {id?, title, status?, statusNote?, sections?}
+GET     /api/states/:id                               State, summary, all sections, and journal (?after=, ?limit=, ?maxChars=)
 PATCH   /api/states/:id                               {title?, status?, statusNote?}
-GET     /api/states/:id/sections/:name                セクション（ETag に version が入ります）
-PUT     /api/states/:id/sections/:name                全文の書き込み（If-Match: version）
-POST    /api/states/:id/sections/:name/replace        old/new による部分置換（If-Match 必須）
-GET     /api/states/:id/sections/:name/revisions      revision（新しい順、?before=&limit=）
-GET     /api/states/:id/summary                       再開用の要約（ETag に version、X-Covered-Through-Seq に反映済みの seq）
-PUT     /api/states/:id/summary                       要約の書き込み {content, coveredThroughSeq}（If-Match: version）
-GET     /api/states/:id/summary/revisions             要約の revision（新しい順、?before=&limit=）
-GET     /api/states/:id/journal                       ジャーナル（?after=<seq> か ?before=<seq>、?limit=, ?maxChars=）
-GET     /api/states/:id/journal/:seq                  ジャーナル 1 件の全文
-GET     /api/states/:id/journal/search                ジャーナルの検索（?q=, ?kind=, ?before=, ?limit=, ?maxChars=）
-POST    /api/states/:id/journal                       追記 {kind, body}、または Markdown 本文 + ?kind=
-GET     /api/guide                                    エージェント向けの使い方（Markdown）
-POST    /mcp                                          MCP（Streamable HTTP、下の「MCP」を参照）
+GET     /api/states/:id/sections/:name                Get a section (ETag contains its version)
+PUT     /api/states/:id/sections/:name                Write a whole section (If-Match: version)
+POST    /api/states/:id/sections/:name/replace        Replace part of a section with old/new (If-Match required)
+GET     /api/states/:id/sections/:name/revisions      Section revisions (newest first, ?before=&limit=)
+GET     /api/states/:id/summary                       Resume summary (ETag: version, X-Covered-Through-Seq: covered seq)
+PUT     /api/states/:id/summary                       Write the summary {content, coveredThroughSeq} (If-Match: version)
+GET     /api/states/:id/summary/revisions             Summary revisions (newest first, ?before=&limit=)
+GET     /api/states/:id/journal                       Journal entries (?after=<seq> or ?before=<seq>, ?limit=, ?maxChars=)
+GET     /api/states/:id/journal/:seq                  One whole journal entry
+GET     /api/states/:id/journal/search                Search the journal (?q=, ?kind=, ?before=, ?limit=, ?maxChars=)
+POST    /api/states/:id/journal                       Append an entry {kind, body}, or raw Markdown body + ?kind=
+GET     /api/guide                                    Usage guide for agents (Markdown)
+POST    /mcp                                          MCP (Streamable HTTP; see "MCP" below)
 ```
 
-- `Accept: text/markdown` を付けると、`GET /api/states/:id` は全セクションと指定位置以降のジャーナルを 1 つの Markdown にまとめて返します。エージェントは 1 回の呼び出しで作業に必要な文脈を読み込めます。
-- セクションの書き込みは `If-Match` に「読んだときの version」を付けて送ります。古い version で書き込もうとすると `409 version_conflict` を返し、エラーメッセージに次に何をすればよいかを書いて返します。
-- ジャーナルは古い順に返します。`after=<seq>` はその seq より後を、`before=<seq>` はその seq より前のうち新しい `limit` 件を返します（`before` に大きな値を渡すと直近の `limit` 件）。さらに古い記録が残っていれば、JSON の `olderBefore` に次の `before` の値が入り、Markdown では「#X より前は未確認」と明示します。JSON の `latestSeq` は State の最新の seq で（`after` でも `before` でも、`GET /api/states/:id` でも返します）、返した範囲より新しい記録があれば Markdown でも「#N より後は未確認、after=N で続きを読む」と明示します。`after` と `before` は同時に使えません。
-- `maxChars=<n>` を付けると、それより長い本文を先頭 n 文字（コードポイント単位）に切り、省略したことと全体の文字数を示します（JSON では `truncated` と `totalChars`）。全文は `GET /api/states/:id/journal/:seq` で読みます。
-- `GET /api/states/:id/journal/search` は State 内のジャーナルを新しい順に検索します。`q` は空白で区切ったキーワードで、すべてを本文に含む記録を返します（`"..."` で囲むと語句のまま（閉じていない `"` は末尾まで）、英字の大文字・小文字は区別しません）。`kind` で種類を絞れ、`q` と `kind` の少なくとも一方が必要です。`limit` は既定 20、上限 100 です。続きがあれば JSON の `nextBefore` に次の `before` の値が入ります。検索は過去の経緯を探すためのもので、要約以降の未読の記録を読む代わりにはなりません。
-- 要約の `coveredThroughSeq` は、書き手が実際に読んで反映した最後の seq です。サーバーが進めることはなく、最新の seq を超える値は `422 seq_out_of_range` になります。要約を書いている間に追記された記録は、次のセッションで未読として読まれます。
-- セクションと要約の revision は新しい順に、既定 20 件（`limit` の上限 100）ずつ返します。`before=<version>` はその版より前を返し、さらに古い版が残っていれば JSON の `nextBefore` に次の `before` の値が入ります（なければ null）。Markdown では末尾に「before=X で続きを読む」と書きます。
-- `replace` は Claude Code や Codex の編集ツールと同じ old/new 方式です。`old` が 1 回だけ現れることを要求し、すべて置換したいときは `replaceAll: true` を付けます。
-- セクションや本文は `Content-Type: text/markdown` の生の本文でも、JSON でも送れます。
-- エラーは `{"error": {"code": "...", "message": "..."}}` の JSON で返ります。Markdown を求めたリクエスト（`Accept: text/markdown` か `text/plain`、または `?format=md`）では、`Error (<code>): <message>` の 1 行と、JSON の error にあるほかの項目を 1 つ 1 行ずつ `<key>: <JSON の値>` で並べたテキストで返ります（例: `version_conflict` の `currentVersion: 7`）。
-- `GET /api/guide` は公開で、`Authorization` ヘッダーを見ません（古いトークンを付けたままでも読めます）。
-- 引数は `src/ops/spec.ts` の定義に沿って検証し、外れた値は `400 bad_request` になります（例: `?status=` に未知の値、`limit=0`、`/journal/0`、型の違う JSON の値）。`If-Match` が必須の書き込みでは、本文より先に `If-Match` を確かめ、ないときは `428 precondition_required` を返します。
+- With `Accept: text/markdown`, `GET /api/states/:id` returns all sections and the journal from the specified position onward as a single Markdown document, letting an agent load its working context in one request.
+- Section writes send the version you read in `If-Match`. Writing with a stale version returns `409 version_conflict` with a message explaining what to do next.
+- Journal entries are returned oldest first. `after=<seq>` returns entries after that seq, while `before=<seq>` returns the newest `limit` entries before that seq (passing a large value for `before` returns the latest `limit` entries). If older entries remain, JSON includes the next `before` value in `olderBefore`, and Markdown states that older entries before `#X` are not shown and have not been read. JSON includes `latestSeq`, the newest seq in the state (returned for `after`, `before`, and `GET /api/states/:id`), and if newer entries exist beyond the returned range, Markdown states that newer entries after `#N` are not shown and can be read with `after=N`. `after` and `before` cannot be combined.
+- With `maxChars=<n>`, bodies longer than `n` characters (Unicode code points) are truncated to the first `n` characters, noting that they were truncated and giving the full length (`truncated` and `totalChars` in JSON). Read the full entry with `GET /api/states/:id/journal/:seq`.
+- `GET /api/states/:id/journal/search` searches journal entries in a state, newest first. `q` takes whitespace-separated keywords that must all appear in the body (`"..."` preserves a phrase, an unclosed `"` runs to the end, and ASCII letters are matched case-insensitively). `kind` filters by entry kind, and at least one of `q` or `kind` is required. `limit` defaults to 20 and is capped at 100. If more matches remain, JSON includes the next `before` value in `nextBefore`. Search is for finding past history and does not replace reading unread entries after the summary.
+- `coveredThroughSeq` on the summary is the last seq the writer actually read and reflected. The server never advances it, and passing a value beyond the latest seq returns `422 seq_out_of_range`. Entries appended while the summary is being written remain unread for the next session.
+- Section and summary revisions are returned newest first, 20 per page by default (`limit` up to 100). `before=<version>` returns versions before that one; if older versions remain, JSON includes the next `before` value in `nextBefore` (otherwise `null`), and Markdown ends with `Continue with before=X.`.
+- `replace` uses the same `old`/`new` approach as the edit tools in Claude Code and Codex. `old` must match exactly once unless `replaceAll: true` is set.
+- Sections and entry bodies can be sent either as raw `Content-Type: text/markdown` or as JSON.
+- Errors are returned as JSON `{"error": {"code": "...", "message": "..."}}`. When Markdown is requested (`Accept: text/markdown` or `text/plain`, or `?format=md`), errors are returned as plain text starting with `Error (<code>): <message>`, followed by one `<key>: <JSON value>` line for each additional field on the error object (e.g., `currentVersion: 7` for `version_conflict`).
+- `GET /api/guide` is public and ignores the `Authorization` header (so it remains readable even if a stale token is sent).
+- Parameters are validated against `src/ops/spec.ts`, and invalid values return `400 bad_request` (e.g., an unknown `?status=`, `limit=0`, `/journal/0`, or a wrong JSON type). Writes that require `If-Match` check `If-Match` before validating the body and return `428 precondition_required` if it is missing.
 
-エージェントには公開エンドポイント `GET /api/guide` を読ませれば、CLI と REST API の使い方が伝わります。たとえば `~/.claude/CLAUDE.md` や `~/.codex/AGENTS.md` に次のように書いておく運用を想定しています。
+Pointing an agent at the public `GET /api/guide` endpoint teaches it how to use both the CLI and the REST API. For example, you can add a one-line instruction to `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`:
 
 ```
-作業状態は dura で管理する。最初に $DURA_URL/api/guide を読み、Reading の手順で要約と未読のジャーナルを確認してから作業を選ぶ。
+Manage work state with dura. First read $DURA_URL/api/guide, then follow its Reading procedure to review the summary and unread journal entries before choosing work.
 ```
 
 ## CLI
 
-`cli/` に依存パッケージのない CLI があり、npm で [`@umigame-tech/dura`](https://www.npmjs.com/package/@umigame-tech/dura) として配布しています（Node 20 以上）。コマンド名は `dura` です。
+A zero-dependency CLI lives in `cli/` and is published on npm as [`@umigame-tech/dura`](https://www.npmjs.com/package/@umigame-tech/dura) (Node.js 20 or later). The command name is `dura`.
 
 ```bash
 npm install -g @umigame-tech/dura
 ```
 
-リポジトリから使うときはビルドします。
+To use it from this repository, build it first:
 
 ```bash
 npm run cli:build
 ```
 
-Node なしで動く単一バイナリが必要なときは、[Bun](https://bun.sh) で実行環境ごとコンパイルできます。今のプラットフォーム向けの `cli/dist/dura` ができるので、PATH の通ったディレクトリに置いて使います。
+If you need a standalone binary that runs without Node.js, you can compile it with [Bun](https://bun.sh). This produces `cli/dist/dura` for the current platform, which you can place on your `PATH`:
 
 ```bash
 npm run cli:compile
 ```
 
-別のプラットフォーム向けには `bun build cli/src/main.ts --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target=bun-darwin-arm64 --outfile dura` のように `--target` を指定します。`--no-compile-autoload-*` は、実行したディレクトリの `.env` や `bunfig.toml` をバイナリが読み込まないようにするためのものです（作業中のリポジトリのファイルでトークンや接続先が変わったり、コードが実行されたりするのを防ぎます）。
+To build for another platform, pass `--target`, such as `bun build cli/src/main.ts --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target=bun-darwin-arm64 --outfile dura`. The `--no-compile-autoload-*` flags stop the compiled binary from loading `.env` or `bunfig.toml` from the working directory (preventing files in a project repository from overriding the token or server URL, or executing arbitrary code).
 
-`cli:build` のビルド後は、任意のディレクトリから `node /absolute/path/to/dura/cli/dist/dura.js guide` のように絶対パスで実行できます。ビルドしたものを `dura` として PATH から実行するには、dura リポジトリで `npm link ./cli` を実行します。
+After `npm run cli:build`, you can invoke the CLI from any directory by absolute path, e.g. `node /absolute/path/to/dura/cli/dist/dura.js guide`. To make the local build available as `dura` on your `PATH`, run `npm link ./cli` from the repository root.
 
 ```bash
 export DURA_URL=https://dura.example.com DURA_STATE=search-rewrite
 ```
 
-`dura guide` は公開ガイドを読むだけなので、`DURA_URL` だけで動き、トークンを送りません。ほかのコマンドには `DURA_TOKEN` も必要です。CLI を用意する前でも、`curl -fsS "$DURA_URL/api/guide"` で公開ガイドを読めます。
+`dura guide` reads a public endpoint, so it works with only `DURA_URL` and sends no token. Every other command also requires `DURA_TOKEN`. Even before installing the CLI, you can read the public guide with `curl -fsS "$DURA_URL/api/guide"`.
 
-トークンはシェルの履歴に残さないため、フラグの値では渡せません。`DURA_TOKEN` に入れるか、`--token-file <path>` でファイルから、`--token-stdin` で標準入力から読みます（`--token-stdin` のときは、`log` や `section put` の本文を `--file` で渡します）。サーバーは `--url <url>` で指定でき、`DURA_URL` より優先します。State は `--state <id>` で指定でき、省略すると `DURA_STATE` を使います。
+To keep tokens out of shell history, the CLI never accepts a token as a flag value. Set `DURA_TOKEN`, or read it with `--token-file <path>` or `--token-stdin` (when using `--token-stdin`, pass the body of `log` or `section put` via `--file`). `--url <url>` overrides `DURA_URL`, and `--state <id>` overrides `DURA_STATE`.
 
 ```
-dura show                                   全セクションとジャーナル（Markdown、--json で JSON）
-dura list                                   読める State の一覧
-dura section get tasks                      本文を stdout に、version を stderr に出します
-dura section put plan --version 3 < plan.md 全文の書き込み（新規作成のときは --version を省きます）
+dura show                                   Every section and the journal (Markdown; --json for JSON)
+dura list                                   States you can read
+dura section get tasks                      Body to stdout, version to stderr
+dura section put plan --version 3 < plan.md Write a whole section (omit --version to create one)
 dura section replace tasks --version 7 --old "- [ ] CI" --new "- [x] CI"
-dura log --kind report "CI を追加した"       ジャーナルに追記（本文は引数、stdin、--file のどれか）
-dura journal --after 41                     指定した seq より後のジャーナル
-dura journal --before 1000000000 --limit 20 直近 20 件（--max-chars 500 で長い本文を切る）
-dura journal 37                             ジャーナル 1 件の全文
-dura search SQLite --kind decision          ジャーナルを新しい順に検索（キーワードはすべて含むもの、--before で続き）
-dura summary get                            要約を stdout に、version と反映済みの seq を stderr に出します
-dura summary put --covered 41 --version 3 < summary.md  要約の書き込み（新規作成のときは --version を省きます）
-dura status waiting --note "名前はどちらにしますか？"
-dura title "検索の書き直し（第 2 期）"          State のタイトルを変える
-dura image put shot.png --alt "設定画面"      画像をアップロードし、表示用の Markdown を stdout に出します
-dura image get <imageId> -o shot.png        画像を保存します（-o - で stdout）
-dura create --id search --title "検索の書き直し" --section goal=goal.md  State を作る（--section は繰り返せます）
-dura section revisions tasks                セクションの版（新しい順、既定 20 件。古い版は --before）
-dura summary revisions                      要約の版（新しい順、各版の反映済みの seq 付き。古い版は --before）
-dura guide                                  /api/guide を表示
+dura log --kind report "Added CI"           Append to the journal (argument, stdin, or --file)
+dura journal --after 41                     Journal entries after a seq
+dura journal --before 1000000000 --limit 20 The latest 20 entries (--max-chars 500 cuts long bodies)
+dura journal 37                             One whole journal entry
+dura search SQLite --kind decision          Search the journal, newest first (every keyword must occur; --before for more)
+dura summary get                            Summary to stdout, version and covered seq to stderr
+dura summary put --covered 41 --version 3 < summary.md  Write the summary (omit --version to create it)
+dura status waiting --note "Which name?"
+dura title "Rewrite search (phase 2)"       Change the title of the state
+dura image put shot.png --alt "Settings"    Upload an image; prints the Markdown that shows it
+dura image get <imageId> -o shot.png        Save an image (-o - for stdout)
+dura create --id search --title "Rewrite search" --section goal=goal.md  Create a state (--section repeats)
+dura section revisions tasks                Section versions, newest first (20 by default; --before for older ones)
+dura summary revisions                      Summary versions, newest first, with each covered seq (--before for older ones)
+dura guide                                  Print /api/guide
 ```
 
-書き込みが拒否されたときは、サーバーのエラーに加えて、CLI で次に何をすればよいか（`dura section get tasks` で読み直して `--version 8` で再送する、など）を表示します。
+When a write is rejected, the CLI prints both the server error and a hint for what to run next (such as re-reading with `dura section get tasks` and retrying with `--version 8`).
 
-### CLI の公開
+### Publishing the CLI
 
-`cli/package.json` の `version` を上げてマージした後、main のコミットに `cli-v<version>` のタグを付けて push すると、GitHub Actions（`.github/workflows/publish-cli.yml`）が typecheck・test・ビルドを行い、npm にステージング公開（`npm stage publish`）します。main に含まれないコミットのタグでは公開しません。CLI の `dura -V` も `cli/package.json` の `version` を表示します。
+After bumping `version` in `cli/package.json` and merging to `main`, tag the commit on `main` as `cli-v<version>` and push it. GitHub Actions (`.github/workflows/publish-cli.yml`) runs typecheck, tests, and the build, then stages the release on npm (`npm stage publish`). Tags on commits not on `main` are not published. `dura -V` reports the `version` from `cli/package.json`.
 
 ```bash
 git switch main && git pull
@@ -140,7 +140,7 @@ git switch main && git pull
 git tag cli-v0.1.1 && git push origin cli-v0.1.1
 ```
 
-ステージングされたバージョンは、メンテナーが 2FA で承認するまで公開されません。npm 11.15 以上で、ステージングの ID を確かめてから承認します。
+A staged version is not published until a maintainer approves it with 2FA. Using npm 11.15 or later, check the stage ID and approve it:
 
 ```bash
 npm stage list @umigame-tech/dura
@@ -150,59 +150,59 @@ npm stage list @umigame-tech/dura
 npm stage approve <stage-id>
 ```
 
-npm への認証には Trusted Publishing を使います。npm のパッケージ設定で、Trusted Publisher として GitHub Actions の `umigame-tech/dura` と `publish-cli.yml` を登録しておきます。トークンは不要です。provenance は、リポジトリが public のときだけ npm が自動で付けます（private リポジトリからは付けられません）。Allowed actions の `npm publish` は許可しないでください（ステージングだけで足ります）。
+Authentication to npm uses Trusted Publishing. Register GitHub Actions (`umigame-tech/dura` and `publish-cli.yml`) as a Trusted Publisher in the npm package settings—no token is needed. npm automatically attaches provenance only when the repository is public (it cannot be attached from a private repository). Do not enable `npm publish` under Allowed actions (staging alone is sufficient).
 
 ## MCP
 
-サーバーは `POST /mcp` で MCP（Streamable HTTP）にも対応しています。インストールは不要で、エージェント用の Bearer トークンをヘッダーに付けて接続します。
-中身は REST API を呼ぶだけの薄い層なので、権限・楽観ロック・通知は API と同じように働きます。
+The server also exposes an MCP server (Streamable HTTP) at `POST /mcp`. No installation is required: connect with an agent Bearer token in the `Authorization` header.
+It is a thin layer over the REST API, so permissions, optimistic locking, and notifications behave identically.
 
 ```bash
 claude mcp add --transport http dura https://dura.example.com/mcp --header "Authorization: Bearer $DURA_TOKEN"
 ```
 
-| ツール | CLI で言うと |
+| Tool | CLI equivalent |
 | --- | --- |
 | `get_guide` | `dura guide` |
 | `list_states` | `dura list` |
-| `create_state` | `dura create`（`title`、`id`、`status`、`note`、`sections`） |
+| `create_state` | `dura create` (`title`, `id`, `status`, `note`, `sections`) |
 | `show_state` | `dura show` |
-| `read_journal` | `dura journal`（`after` か `before`、`limit`、`maxChars`） |
+| `read_journal` | `dura journal` (`after` or `before`, `limit`, `maxChars`) |
 | `get_journal_entry` | `dura journal <seq>` |
-| `search_journal` | `dura search`（`q`、`kind`、`before`、`limit`、`maxChars`） |
-| `get_section` | `dura section get`（先頭に `<!-- version: N -->` が付きます） |
+| `search_journal` | `dura search` (`q`, `kind`, `before`, `limit`, `maxChars`) |
+| `get_section` | `dura section get` (prefixed with `<!-- version: N -->`) |
 | `put_section` | `dura section put` |
 | `replace_in_section` | `dura section replace` |
 | `list_section_revisions` | `dura section revisions` |
-| `get_summary` | `dura summary get`（先頭に version と反映済みの seq が付きます） |
+| `get_summary` | `dura summary get` (prefixed with version and covered seq) |
 | `put_summary` | `dura summary put` |
 | `list_summary_revisions` | `dura summary revisions` |
 | `append_journal` | `dura log` |
-| `upload_image` | `dura image put`（`data` に base64。CLI が使えるならそちらを使います） |
-| `get_image` | `dura image get`（MCP の image content で返します） |
+| `upload_image` | `dura image put` (`data` as base64; prefer the CLI when available) |
+| `get_image` | `dura image get` (returns MCP image content) |
 | `set_status` | `dura status` |
 | `set_title` | `dura title` |
 
-- State の ID はツールごとに `state` 引数で渡します。`create_state` の説明は、State を作る前にユーザーに確認するよう求めています。
-- REST API の操作は、すべて CLI と MCP からも使えます（`test/ops.test.ts` が確かめます）。
-- ステートレスで、応答は JSON だけです（SSE やセッション ID は使いません）。OAuth には対応していないため、ヘッダーを設定できるクライアントで使います。
-- `initialize` の `instructions` に、読み書きの手順を短くまとめて返します。
+- Pass the state ID in each tool's `state` argument. The `create_state` tool description asks the agent to confirm with the user before creating a state.
+- Every REST API operation is also available via both the CLI and MCP (verified by `test/ops.test.ts`).
+- The MCP endpoint is stateless and responds with JSON only (no SSE or session IDs). OAuth is not supported, so use a client that lets you configure custom headers.
+- `initialize` returns a concise summary of the reading and writing procedure in `instructions`.
 
-## 認証
+## Authentication
 
-- **人間（Web UI）**: パスキー（WebAuthn）でログインします。インスタンスの所有者は 1 人で、パスキーは複数登録できます。
-- **エージェント**: Web UI の Settings で名前付きの Bearer トークンを発行します。読み取り専用 / 読み書き と、対象 State の制限を付けられ、いつでも失効できます。トークン名はセクションの `updatedBy` やジャーナルの `actor` に記録されます。
+- **Human (Web UI)**: Logs in with passkeys (WebAuthn). Each instance has a single owner, and multiple passkeys can be registered.
+- **Agents**: Issue named Bearer tokens from Settings in the Web UI. Tokens can be scoped to read-only or read-write, restricted to specific states, and revoked at any time. The token name is recorded as `updatedBy` on sections and `actor` on journal entries.
 
-最初のパスキーを登録するときだけ、サーバーに設定した `DURA_SETUP_TOKEN` の入力が必要です。
+`DURA_SETUP_TOKEN` (configured on the server) is required only when registering the very first passkey.
 
-## 通知
+## Notifications
 
-Settings で次の 2 つを設定できます。
+Two notification channels can be configured in Settings:
 
-- **Web Push**: Web UI は PWA になっています。「Enable push on this device」を押すと、その端末に通知が届きます（iPhone の場合は先にホーム画面へ追加してください）。VAPID 鍵は初回に自動生成して DB に保存します。
-- **Webhook**: ntfy、Slack、Discord、汎用 JSON の各形式に対応しています。汎用 JSON の `event` は、status の変化では `state.status_changed`、設定画面の Test ボタンでは `test` です（Test の `stateId` は実在しない見本の `example` で、`url` は設定画面を指します）。
+- **Web Push**: The Web UI is a PWA. Click "Enable push on this device" to receive notifications on that device (on iPhone, add the app to the Home Screen first). VAPID keys are generated automatically on first use and stored in the database.
+- **Webhook**: Supports ntfy, Slack, Discord, and generic JSON formats. For generic JSON, `event` is `state.status_changed` on status transitions and `test` for the Test button in Settings (the test payload uses a non-existent sample `stateId` of `example` and a `url` pointing to the Settings page).
 
-## 動かし方
+## Running
 
 ### Node + SQLite
 
@@ -211,16 +211,16 @@ npm install
 ```
 
 ```bash
-DURA_SETUP_TOKEN=好きな文字列 npm run dev
+DURA_SETUP_TOKEN=choose-a-secret npm run dev
 ```
 
-http://localhost:8787 を開き、セットアップ画面でパスキーを登録します。本番用には次のようにビルドして起動します。
+Open http://localhost:8787 and register a passkey on the setup page. For production, build and run with:
 
 ```bash
 npm run build && DURA_SETUP_TOKEN=... node dist/node.js
 ```
 
-Docker の場合は次のとおりです。
+With Docker:
 
 ```bash
 docker build -t dura .
@@ -232,63 +232,65 @@ docker run -p 8787:8787 -v dura-data:/data -e DURA_SETUP_TOKEN=... -e DURA_ORIGI
 
 ### Cloudflare Workers + D1
 
-`wrangler.toml` には D1 の `database_id` を書かず、`database_name = "dura"` で名前から探す設定にしています。ID をリポジトリに載せる必要はありません。
+`wrangler.toml` omits `database_id` and looks up the D1 database by `database_name = "dura"`, so you do not need to commit a database ID to the repository.
 
-まず D1 データベースを作ります（表示される ID を控える必要はありません）。
+First, create the D1 database (you do not need to copy the printed ID):
 
 ```bash
 npx wrangler d1 create dura
 ```
 
-画像は R2 バケット `dura-images`（バインディング名 `IMAGES`）に保存します。バケットがなければ、Wrangler が最初のデプロイで作ります。先に作っておく場合は次のコマンドです。R2 を有効にしていないアカウント（有効化には支払い方法の登録が要ります）ではバケットを作れずデプロイが失敗するので、画像を使わない場合は `wrangler.toml` の `[[r2_buckets]]` を消してください。バインディングがないと、画像のアップロードと取得は `501 images_not_configured` になり、それ以外は動きます。
+Images are stored in the R2 bucket `dura-images` (binding name `IMAGES`). If the bucket does not exist yet, Wrangler creates it on the first deploy. To create it ahead of time:
 
 ```bash
 npx wrangler r2 bucket create dura-images
 ```
 
-`npm run worker:deploy` は、マイグレーションを適用してからデプロイします。
+Accounts without R2 enabled (enabling R2 requires a payment method on file) cannot create the bucket and deployment will fail. If you do not need images, remove `[[r2_buckets]]` from `wrangler.toml`: without the binding, image upload and retrieval return `501 images_not_configured`, while everything else works normally.
+
+`npm run worker:deploy` applies database migrations and deploys the Worker:
 
 ```bash
 npm run worker:deploy
 ```
 
-#### Workers Builds（GitHub 連携）でデプロイする場合
+#### Deploying with Workers Builds (GitHub integration)
 
-Cloudflare のダッシュボードでこのリポジトリを Worker に接続し、ビルド設定のデプロイコマンドを次のようにすると、push のたびにマイグレーションの適用とデプロイが行われます。
+Connect this repository to a Worker in the Cloudflare dashboard and set the deploy command in the build settings to:
 
 ```bash
 npm run worker:deploy
 ```
 
-本番以外のブランチ（PR など）のビルドは無効にしてください。Workers Builds は本番以外のブランチで `wrangler preview` を実行しますが、プレビューは本番の D1 バインディングを引き継がないため、この設定のままでは失敗します。
+Disable builds for non-production branches (such as PRs). Workers Builds runs `wrangler preview` on non-production branches, and previews do not inherit the production D1 binding, causing the build to fail under this configuration.
 
-#### 最初のパスキー登録
+#### Registering the first passkey
 
-登録する直前に、セットアップ用のトークンを設定します（再デプロイは不要です）。
+Right before registering, set the setup token secret (no redeploy required):
 
 ```bash
 npx wrangler secret put DURA_SETUP_TOKEN
 ```
 
-`https://dura.<アカウント名>.workers.dev/setup` を開いてパスキーを登録したら、トークンは削除して構いません。2 本目以降のパスキーは、ログインした状態で Settings から追加できます。
+Open `https://dura.<account-subdomain>.workers.dev/setup` and register your passkey. Once done, you can delete the secret; additional passkeys can be added from Settings while logged in.
 
 ```bash
 npx wrangler secret delete DURA_SETUP_TOKEN
 ```
 
-### 環境変数
+### Environment variables
 
-| 名前 | 説明 |
+| Name | Description |
 | --- | --- |
-| `DURA_SETUP_TOKEN` | 最初のパスキー登録に使う秘密の文字列です。未設定のときは初期セットアップができません |
-| `DURA_ORIGIN` | ブラウザから見える URL です（例: `https://dura.example.com`）。リバースプロキシの裏で動かすときに設定します。パスキーと通知のリンクに使います |
-| `DURA_NAME` | パスキーの登録画面に表示する名前です（既定値: `dura`） |
-| `DURA_VAPID_SUBJECT` | Web Push の連絡先（`mailto:` か `https:`）です。既定値はオリジンです |
-| `DURA_DB_PATH` | Node 版の SQLite ファイルの場所です（既定値: `./data/dura.db`） |
-| `DURA_IMAGES_DIR` | Node 版の画像の保存先です（既定値: `DURA_DB_PATH` と同じディレクトリの `images/`。Docker のボリューム 1 つで DB と画像をまとめてバックアップできます） |
-| `PORT` / `HOST` | Node 版の待ち受けポートとアドレスです（既定値: `8787` / `0.0.0.0`） |
+| `DURA_SETUP_TOKEN` | Secret string used to register the first passkey. Initial setup is disabled when unset |
+| `DURA_ORIGIN` | Browser-visible origin URL (e.g. `https://dura.example.com`). Set this when running behind a reverse proxy; used for passkeys and notification links |
+| `DURA_NAME` | Relying party display name shown during passkey registration (default: `dura`) |
+| `DURA_VAPID_SUBJECT` | Contact URI for Web Push (`mailto:` or `https:`). Defaults to the origin |
+| `DURA_DB_PATH` | Path to the SQLite database file in the Node build (default: `./data/dura.db`) |
+| `DURA_IMAGES_DIR` | Directory for storing images in the Node build (default: `images/` next to `DURA_DB_PATH`, so a single Docker volume backs up both DB and images) |
+| `PORT` / `HOST` | Listen port and host for the Node build (default: `8787` / `0.0.0.0`) |
 
-## 開発
+## Development
 
 ```bash
 npm test
@@ -298,45 +300,45 @@ npm test
 npm run typecheck
 ```
 
-npm 12 以降は、`package.json` の `allowScripts` で許可した依存パッケージ（better-sqlite3、esbuild、workerd）の install スクリプトだけを実行します。install スクリプトを持つ依存を新しく足したときは、`npm install-scripts ls` で確かめ、必要なら `npm install-scripts approve <pkg> --no-allow-scripts-pin` で許可します。
+On npm 12 and later, install scripts run only for dependencies explicitly listed in `allowScripts` in `package.json` (`better-sqlite3`, `esbuild`, `workerd`). When adding a dependency with install scripts, inspect it with `npm install-scripts ls` and approve it if needed via `npm install-scripts approve <pkg> --no-allow-scripts-pin`.
 
-スキーマ（`src/db/schema.ts`）を変更したら、`npm run db:generate` でマイグレーションを生成します。
+After modifying the schema (`src/db/schema.ts`), generate a migration with `npm run db:generate`.
 
-### 操作を足すとき
+### Adding an operation
 
-REST API・CLI・MCP の操作は、すべて `src/ops/spec.ts` の `OPERATIONS` に 1 回だけ定義します。HTTP のメソッドとパス、引数の型と説明、CLI のコマンド名とフラグ、MCP のツール名と説明をここに書くと、API のルート・入力の検証、CLI のコマンド・ヘルプ、MCP のツール・入力スキーマ、`/api/guide` のエンドポイント一覧とツールの対応表が、そこから作られます。
+Every REST API, CLI, and MCP operation is defined once in `OPERATIONS` in `src/ops/spec.ts`. Defining the HTTP method and path, parameter types and descriptions, CLI command and flags, and MCP tool name and description automatically wires up API routing and input validation, CLI commands and help text, MCP tools and input schemas, and the endpoint/tool tables in `/api/guide`.
 
-1. `src/ops/spec.ts` に操作（または既存の操作に引数）を足す
-2. `src/routes/api.ts` の `handlers` に処理を書く（足し忘れは型エラーになる）
-3. 出力を整えたいときだけ、`cli/src/cli.ts` と `src/mcp.ts` の `OUTPUT` に表示のしかたを足す（なければ API の応答をそのまま表示する）
-4. README、`cli/README.md`、dura スキルにコマンドとツールを書く
+1. Add the operation (or a new parameter on an existing one) in `src/ops/spec.ts`
+2. Implement the handler in `handlers` in `src/routes/api.ts` (omitting it causes a type error)
+3. Only if you want custom formatting, add formatters to `OUTPUT` in `cli/src/cli.ts` and `src/mcp.ts` (otherwise the API response is printed as-is)
+4. Document the command and tool in `README.md`, `cli/README.md`, and the dura skill
 
-`test/ops.test.ts` が、API の全ルートが仕様にあること、すべての操作と引数が CLI と MCP から使えること、ドキュメントがすべてのコマンドとツールに触れていることを確かめます。`src/ops/spec.ts` は CLI に同梱されるため、import を書かないでください。
+`test/ops.test.ts` verifies that every API route is in the spec, every operation and parameter is exposed in both the CLI and MCP, and the documentation mentions every command and tool. Because `src/ops/spec.ts` is bundled into the CLI, do not add imports to it.
 
-### 構成
+### Project layout
 
 ```
 src/
-  app.ts            Hono アプリの組み立て（Node と Workers で共通）
-  node.ts           Node + better-sqlite3 のエントリポイント
-  worker.ts         Cloudflare Workers + D1 のエントリポイント
-  store.ts          State / セクション / ジャーナルの操作
-  images.ts         画像の検証と保存（保存先は R2 かファイル。image-files.ts が Node のファイル保存）
-  auth.ts           Bearer トークンとセッション
-  notify.ts         通知の配信（Web Push / Webhook）
-  guide.ts          /api/guide の本文
-  db/schema.ts      Drizzle のスキーマ
-  lib/webpush.ts    WebCrypto による Web Push（RFC 8291 / RFC 8292）
-  ops/spec.ts       REST API・CLI・MCP の操作の定義（import なし。CLI にも同梱）
-  ops/http.ts       仕様からのルート登録と入力の検証
-  routes/api.ts     REST API の各操作の処理
-  mcp.ts            MCP サーバー（ツールは仕様から作る）
-  routes/webauthn.ts パスキーの登録とログイン
-  ui/               Hono JSX によるサーバーレンダリングの Web UI
-cli/src/            dura CLI（cli.ts が本体、main.ts が Node のエントリポイント）
-drizzle/            SQL マイグレーション（Node と D1 で共用）
+  app.ts            Hono app assembly (shared between Node and Workers)
+  node.ts           Node + better-sqlite3 entrypoint
+  worker.ts         Cloudflare Workers + D1 entrypoint
+  store.ts          State / section / journal operations
+  images.ts         Image validation and storage (R2 or local files; image-files.ts handles Node file storage)
+  auth.ts           Bearer tokens and sessions
+  notify.ts         Notification delivery (Web Push / Webhook)
+  guide.ts          /api/guide content
+  db/schema.ts      Drizzle schema
+  lib/webpush.ts    Web Push using WebCrypto (RFC 8291 / RFC 8292)
+  ops/spec.ts       REST API, CLI, and MCP operation definitions (no imports; bundled into the CLI)
+  ops/http.ts       Route registration and input validation from the spec
+  routes/api.ts     REST API operation handlers
+  mcp.ts            MCP server (tools generated from the spec)
+  routes/webauthn.ts Passkey registration and login
+  ui/               Server-rendered Web UI with Hono JSX
+cli/src/            dura CLI (cli.ts is the core, main.ts is the Node entrypoint)
+drizzle/            SQL migrations (shared between Node and D1)
 ```
 
-## ライセンス
+## License
 
 [MIT](LICENSE)

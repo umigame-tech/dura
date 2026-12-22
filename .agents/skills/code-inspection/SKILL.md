@@ -1,89 +1,89 @@
 ---
 name: code-inspection
-description: コードの変更を複数の観点から検査し、指摘を重大さ（P0、P1、P2）付きでまとめて報告する手順。軽量なサブエージェントを観点ごとに並行して起動し、集まった指摘の整合性を確かめてから報告する。PR の差分やブランチの変更をレビューするとき、ほかのスキルからレビューを頼まれたときに使う。指摘の報告までを行い、修正はしない。
+description: Inspect code changes from multiple perspectives and report findings with severity levels (P0, P1, P2). Launches lightweight sub-agents in parallel per perspective and reconciles their reports before summarizing. Use when reviewing a PR diff or branch changes, or when another skill requests a review. Reports findings only; does not make edits.
 ---
 
-# コードを検査する
+# Inspecting code
 
-このスキルは、指摘を洗い出して報告するところまでを受け持つ。コードの修正、コミット、プッシュは行わない。指摘をどう扱うかは、呼び出した側（ユーザーやほかのスキル）が決める。
+This skill is responsible only for identifying and reporting findings. It does not edit code, commit, or push. The caller (user or another skill) decides how to handle each finding.
 
-## 指摘の重大さ
+## Severity levels
 
-各指摘には、次のどれか 1 つの重大さを付ける。
+Assign each finding one of the following severities:
 
-- **P0（最重要）**：そのままでは出せない問題。データの破損や消失、セキュリティ上の欠陥、主要な機能が動かない、既存の挙動を壊す、ビルドやテストが通らない、など。
-- **P1（重要）**：出す前に直すべき問題。ロジックの誤り、境界条件やエラー処理の漏れ、変更の目的を満たしていない点、変更した挙動に対するテストの不足、など。
-- **P2（中〜軽微）**：直したほうがよいが、すぐに害が出るわけではない問題。明らかな重複や不要なコード、分かりにくくて誤解を招く名前や構造、起こりにくい条件での不具合、など。
+- **P0 (critical)**: Must not ship as-is. Data corruption or loss, security vulnerabilities, core functionality broken, regressions in existing behavior, failing build or tests, etc.
+- **P1 (serious)**: Should be fixed before shipping. Logic errors, missing edge-case or error handling, failing to meet the goal of the change, missing tests for changed behavior, etc.
+- **P2 (minor / not urgent)**: Worth fixing, though not immediately harmful. Clear duplication or dead code, confusing or misleading names or structure, bugs under unlikely conditions, etc.
 
-迷ったときは、その問題が実際に起きる道筋（どの入力や操作で、何が起きるか）を具体的に書けるかで判断する。道筋を書けないものは、重大さを上げない。
+When in doubt, judge by whether you can write out a concrete path to failure (which input or operation causes what outcome). Do not raise the severity if you cannot trace a concrete scenario.
 
-書式や好みの問題は指摘しない。リポジトリの規約（CLAUDE.md、AGENTS.md、CONTRIBUTING.md など）に反している場合は、その規約を根拠として指摘してよい。
+Do not report formatting or personal-preference nitpicks. If the code violates documented repository conventions (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`, etc.), you may report it citing that convention.
 
-## 手順
+## Procedure
 
-### 1. 対象を決める
+### 1. Define the scope
 
-検査する変更を決め、その範囲を確かめる。
+Determine what changes to inspect and verify the exact range.
 
-- 呼び出し側から範囲（コミット、ファイル、前回の検査からの変更分など）を指定された場合は、それに従う。起点はコミット ID で受け取るか、受け取った範囲をコミット ID に直して控える。
-- 指定がなく PR が対象なら、PR 全体の差分とする。起点は次のように決める。
-  1. base ブランチの名前を、呼び出し側の指定か `gh pr view --json baseRefName` で得る。どちらでも分からなければ、推測せずに止めて報告する。
-  2. `git fetch origin <base>` で base を取得し直す。ローカルの `<base>` や `origin/<base>` が古いと、すでに base に入っている変更まで差分に混ざるためである。取得に失敗したら、古いまま進めずに止めて報告する。
-  3. 起点を `git merge-base origin/<base> HEAD` で求め、そのコミット ID を控える。以後の差分は `git diff <起点のコミット ID> HEAD` で取り、ローカルのブランチ名や `origin/<base>` を直接使わない（`origin/<base>` の先頭を起点にすると、base 側に後から入った変更まで逆向きに混ざる）。
-  4. 変更されたファイルの一覧（`git diff --name-only <起点のコミット ID> HEAD`）が、PR の変更ファイル（`gh pr view --json files`、または PR の画面）と一致するかを確かめる。一致しなければ、まずローカルの HEAD が PR の head（`gh pr view --json headRefOid`）と同じか、つまり未プッシュのコミットがないかを確かめる。そのうえで 2 からのやり直しを 1 回だけ試し、それでも一致しなければ、食い違うファイルを示して止めて報告する。`gh` も PR の画面も使えずに確かめられない場合は、その旨を報告に書く。
-- 変更の目的（PR の説明、依頼内容、関連するタスク）が分かる場合は、それも集めておく。目的を満たしているかも検査の対象になる。
-- 前回の検査の指摘を渡された場合は、それが直っているかも確かめる。
+- If the caller specifies a range (commits, files, changes since the previous inspection, etc.), follow it. Receive the base point as a commit ID, or resolve the specified range to a commit ID and record it.
+- If no range is specified and a PR is the target, inspect the entire PR diff. Determine the base point as follows:
+  1. Get the base branch name from the caller or via `gh pr view --json baseRefName`. If neither provides it, stop and report instead of guessing.
+  2. Refresh the base branch with `git fetch origin <base>`. A stale local `<base>` or `origin/<base>` causes changes already merged into base to leak into the diff. If fetching fails, do not proceed with stale refs—stop and report.
+  3. Find the base point via `git merge-base origin/<base> HEAD` and record its commit ID. Take all subsequent diffs with `git diff <base-commit-id> HEAD`; do not use a local branch name or `origin/<base>` directly (diffing against the tip of `origin/<base>` pulls in newer base commits in reverse).
+  4. Verify that the list of changed files (`git diff --name-only <base-commit-id> HEAD`) matches the PR's changed files (`gh pr view --json files` or the PR UI). If they do not match, first check whether local `HEAD` matches the PR's head (`gh pr view --json headRefOid`)—i.e., whether there are unpushed commits. Then retry once from step 2; if they still do not match, stop and report the mismatched files. If neither `gh` nor the PR UI is available to verify, note that in the report.
+- Gather the goal of the change (PR description, request details, related tasks) whenever available, as meeting the goal is also part of the inspection.
+- If findings from a previous inspection were provided, also verify whether each has been fixed.
 
-### 2. 観点ごとに検査する
+### 2. Inspect from each perspective
 
-軽量なサブエージェントを観点ごとに 1 つずつ起動し、並行して検査させる。観点は次を基本とし、変更の内容に応じて増減してよい（たとえば、テストやドキュメントだけの変更なら関係のない観点は省く）。
+Launch one lightweight sub-agent per perspective in parallel. Start from the perspectives below and add or drop perspectives as appropriate for the change (for example, omit irrelevant perspectives for test-only or docs-only changes):
 
-- **正しさ**：ロジックの誤り、境界条件、状態の扱い、並行性。
-- **エラー処理**：失敗時の挙動、例外や異常値の扱い、後始末の漏れ。
-- **セキュリティ**：認証・認可、入力の検証、秘密情報の扱い、インジェクション。
-- **既存の挙動への影響**：呼び出し元や互換性を壊していないか、マイグレーションや設定の変更が漏れていないか。
-- **テスト**：変更した挙動がテストされているか、テストが実際にその挙動を確かめているか。
-- **重複と不要なコード**：既存の仕組みで済むものの作り直し、使われていないコード、残ったデバッグ用のコード。
-- **目的との一致**：変更が目的を満たしているか、目的と関係のない変更が混ざっていないか。
+- **Correctness**: logic bugs, edge cases, state handling, concurrency.
+- **Error handling**: failure behavior, exceptions and invalid values, missing cleanup.
+- **Security**: authentication/authorization, input validation, secret handling, injection.
+- **Impact on existing behavior**: broken callers or compatibility, missing migrations or config updates.
+- **Tests**: whether changed behavior is tested and whether tests actually verify that behavior.
+- **Duplication and dead code**: reimplementing existing utilities, unused code, leftover debug code.
+- **Alignment with goal**: whether the change achieves its goal and avoids unrelated changes.
 
-各サブエージェントには、これまでの作業の文脈を渡さず、次のものだけを渡す。実装時の意図に引きずられず、差分そのものから判断させるためである。
+Do not pass prior working-session context to the sub-agents; pass only the items below so they judge from the diff itself rather than being biased by implementation intent:
 
-- 検査する差分そのもの、または手順 1 で控えたコミット ID を使った取得方法（`git diff <起点のコミット ID> HEAD` など）。`origin/<base>` のように、サブエージェント側で指す先が変わりうる名前は渡さない。必要に応じて周辺のコードを読んでよいことも伝える。
-- 担当する観点と、このスキルの「指摘の重大さ」の定義。
-- 変更の目的（分かる場合）と、リポジトリの規約のありか。
-- 報告の形式：指摘ごとに、場所（ファイルと行）、内容、問題が起きる道筋、重大さ、直し方の案。指摘がなければ「なし」と返すこと。
+- The diff to inspect itself, or how to obtain it using the commit ID recorded in step 1 (e.g., `git diff <base-commit-id> HEAD`). Never pass mutable ref names like `origin/<base>` whose target could differ for the sub-agent. Also tell them they may read surrounding code as needed.
+- Their assigned perspective and this skill's "Severity levels" definitions.
+- The goal of the change (if known) and where repository conventions live.
+- The reporting format: for each finding, include location (file and line), description, concrete path to failure, severity, and suggested fix. If there are no findings, return "none".
 
-サブエージェントを使えない環境では、自分で観点ごとに順に検査する。その場合も、観点を 1 つずつ切り替えて差分を読み直す。
+In an environment where sub-agents are unavailable, inspect each perspective yourself in sequence, re-reading the diff with one perspective at a time.
 
-サブエージェントが失敗した、または決めた形式で返さなかった観点は、1 回だけ起動し直す。それでも結果が得られなければ、その観点は自分で検査する。どの観点も「指摘なし」と「検査できなかった」を混同しない。
+If a sub-agent fails or does not return results in the requested format, retry it once. If it still does not produce a usable result, inspect that perspective yourself. Never conflate "no findings" with "could not inspect" for any perspective.
 
-### 3. 指摘を突き合わせる
+### 3. Reconcile findings
 
-すべてのサブエージェントの報告が集まったら、報告する前に指摘全体を見直す。
+Once all sub-agent reports are back, review the full set of findings before reporting:
 
-- **範囲を確かめる**：範囲の外のコードに触れる指摘は、次のどれにあたるかを見分ける。
-  - 範囲に含まれない変更（差分にないはずのファイルの追加・削除・修正）を前提にしたもの：サブエージェントが別の差分を見ていた可能性が高い。取り下げ、控えたコミット ID を渡してその観点を検査し直す。これは「差分外の既存の問題」にも入れない。
-  - 範囲内の変更が、範囲の外のコード（呼び出し元など）に影響するもの：通常の指摘として扱う。
-  - 範囲内の変更と関係のない、もともとある問題：下の「確かめる」のとおり「差分外の既存の問題」として扱う。
-- **確かめる**：各指摘について、該当するコードを自分で読み、問題が本当に起きるかを確かめる。起きないもの、差分と関係のない既存の問題は指摘の一覧から外す（既存の問題は、重大さを付けて「差分外の既存の問題」として別に報告する。P0 のものは必ず報告し、P1 と P2 は重要なものだけでよい）。
-- **まとめる**：同じ問題を別の観点から指摘しているものは 1 件にまとめ、重大さは高いほうに合わせる。
-- **見送り済みと照らし合わせる**：前回の見送り済みの指摘を渡された場合は、場所と内容が同じ指摘を見送り済みとして扱い、新しい指摘として数えない。ただし、重大さを付け直したもの（手順 4 を参照）は見送り済みとして扱わない。
-- **重大さをそろえる**：観点ごとに基準がずれていないかを見て、「指摘の重大さ」の定義に照らして付け直す。
-- **衝突を見つける**：直し方どうしが矛盾する指摘（片方を直すともう片方が悪化する、同じ箇所を別の形に変えようとしている、など）を探す。衝突する場合は、重大さの高いほうの直し方を優先する前提で、低いほうの指摘をその直し方と両立する形に改める。両立できない場合も指摘は取り下げず、両立できないことを書いて残す（どう扱うかは呼び出し側が決める）。重大さが同じで決められない場合は、要判断とする。
-- **要判断を見分ける**：直し方が複数あって仕様や設計の選択が必要なもの、依頼内容と矛盾するものには、重大さとは別に「要判断」の印を付ける。
+- **Verify scope**: For any finding touching code outside the diff, distinguish between three cases:
+  - Assumes changes outside the scope (additions, deletions, or edits to files not in the diff): the sub-agent likely looked at a different diff. Discard it and re-inspect that perspective using the recorded commit ID. Do not list this under "pre-existing issues outside the diff" either.
+  - Changes within the diff affect code outside it (such as callers): treat as a normal finding.
+  - Pre-existing bug unrelated to the changes in scope: handle as a "pre-existing issue outside the diff" per "Verify" below.
+- **Verify**: Read the relevant code yourself for every finding to confirm the issue can actually happen. Remove false positives and pre-existing issues unrelated to the diff from the main list (report pre-existing issues separately with severities under "Pre-existing issues outside the diff": always report P0s, and include P1s/P2s only if important).
+- **Deduplicate**: Merge duplicate findings reported from different perspectives into a single item, taking the higher severity.
+- **Cross-check deferred items**: If previously deferred findings were provided, treat any finding with the same location and substance as deferred rather than counting it as a new finding—unless its severity has been re-evaluated (see step 4).
+- **Normalize severities**: Check for calibration drift across perspectives and reassign severities according to "Severity levels".
+- **Detect conflicts**: Look for findings whose suggested fixes contradict each other (fixing one worsens the other, or both alter the same spot in incompatible ways). When they conflict, assume the higher-severity fix takes priority and adjust the lower-severity finding to be compatible with it. If they cannot be reconciled, do not drop the lower-severity finding—keep it and state that it cannot be reconciled (leaving the choice to the caller). If two conflicting findings have the same severity and neither clearly wins, mark them as "needs decision".
+- **Flag decisions**: In addition to severity, mark a finding as "needs decision" when multiple fixes exist that require a specification or design choice, or when it conflicts with the original request.
 
-### 4. 報告する
+### 4. Report
 
-次の形で報告する。
+Present the report in the following structure:
 
-- 検査した範囲と、使った観点。
-- 指摘の一覧。重大さの高い順（P0、P1、P2）に並べ、各指摘に次を含める。
-  - 重大さと、要判断かどうか
-  - 場所（ファイルと行）
-  - 内容と、問題が起きる道筋
-  - 直し方の案
-  - ほかの指摘と衝突していた場合は、その相手と、どちらを優先したか（両立できない場合はその旨）
-- 前回の指摘を渡された場合は、それぞれが直っているかどうか。見送り済みとして渡された指摘は「見送り済み」と書き、新しい指摘として数え直さない。ただし、その後の変更で該当箇所の挙動が変わっている場合は、今の差分に基づいて重大さを付け直し、その旨を書く。
-- 差分外の既存の問題があれば、重大さを付けて、指摘の一覧とは分けて書く。
-- 検査できなかった観点があれば、その観点と理由。
-- 指摘がない場合は、その旨と、検査した範囲・観点。
+- Scope inspected and perspectives used.
+- List of findings, ordered from highest to lowest severity (`P0`, `P1`, `P2`), each including:
+  - Severity and whether it is marked "needs decision"
+  - Location (file and line)
+  - Description and concrete path to failure
+  - Suggested fix
+  - If it conflicted with another finding, which one and which took priority (or that they cannot be reconciled)
+- If previous findings were provided, whether each has been resolved. Mark findings passed in as deferred as "deferred" and do not recount them as new findings; however, if subsequent changes altered the behavior at that spot, re-evaluate its severity against the current diff and note that you did so.
+- Any pre-existing issues outside the diff, with severities, listed separately from the main findings.
+- Any perspectives that could not be inspected, along with the reason.
+- If there are no findings, state so explicitly along with the inspected scope and perspectives.

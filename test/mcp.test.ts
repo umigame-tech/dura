@@ -57,6 +57,12 @@ describe("mcp", () => {
       "append_journal",
       "upload_image",
       "get_image",
+      "get_question",
+      "wait_for_answer",
+      "list_connections",
+      "create_connection",
+      "update_connection",
+      "delete_connection",
       "set_status",
       "set_title",
     ]);
@@ -103,7 +109,7 @@ describe("mcp", () => {
     expect(shown).toContain("- [x] a");
     expect(shown).toContain("Last journal seq: 1");
 
-    expect((await tool("set_status", { state: "s", status: "waiting", note: "Which?" })).text).toBe("Status of s is now waiting.");
+    expect((await tool("set_status", { state: "s", status: "waiting", note: "Which?" })).text).toMatch(/^Status of s is now waiting\. Opened question q_\S+ \(the status note is the question\)\.$/);
     const state = await (await call(token, "GET", "/api/states/s")).json();
     expect(state.state).toMatchObject({ status: "waiting", statusNote: "Which?" });
   });

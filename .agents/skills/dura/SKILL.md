@@ -103,13 +103,16 @@ S="$DURA_STATE"; AUTH="Authorization: Bearer $DURA_TOKEN"
    With the CLI, use `dura create --id "$S" --title "$TITLE" --section goal=goal.md`; with MCP, use `create_state`.
 
 3. Based on `goal` (done criteria), `plan`, `tasks`, and the unread journal entries, decide what to do next.
-   If status is `waiting`, `statusNote` contains a question for the human—do not proceed on your own; wait for or confirm the user's decision.
+   If status is `waiting`, `statusNote` and the open question (`Open question`) contain the question for the human—do not proceed on your own; wait for or confirm the user's decision.
+   `Connections` in the state's Markdown lists related states (such as a previous phase) along with descriptions from this state's perspective. Read a connected state only when relevant to your work (`dura show --state <other-id>`, or `show_state` in MCP).
 
 ## State model
 
 - **Sections** (`goal`, `design`, `plan`, `tasks`, etc.): overwritten Markdown documents, optimistically locked by version.
 - **Journal**: append-only log. `kind` is `report` (work report), `decision`, `note`, etc.
 - **Summary**: one resume summary of the journal per state, saved together with the covered seq (`coveredThroughSeq`) as a single version and optimistically locked by version.
+- **Images**: images belonging to a state (PNG, JPEG, WebP, or GIF, up to 10 MB each), embedded in Markdown across sections, journal entries, the summary, and status notes as `![alt](/api/states/<state>/images/<imageId>)`. When attaching a screenshot to a report, upload it with `dura image put` and paste the printed Markdown into the body (MCP `upload_image` sends base64 and uses significant context, so prefer the CLI when available). Agents cannot delete images (humans delete mistaken uploads from the Web UI).
+- **Connections**: undirected links connecting two states (at most one per pair), with two descriptions ("what the other state is to this one" and "what this state is to the other"); each state shows only its own side. Only a token with write access to both states can create, edit, or delete a connection.
 - **status**: `active` / `waiting` / `completed` / `abandoned`. Setting `waiting` or `completed` notifies the human (e.g., on their phone).
 
 Division of roles:
@@ -187,7 +190,10 @@ Sub-agents read only what their task requires and do not write the summary.
 
 ### Changing status
 
-- Stopping for a human decision: set `waiting` and write a specific question in `statusNote`.
+- Stopping for a human decision: set `waiting` and write a specific question in `statusNote`. When you can offer choices, pass `questions` with each item's text and options (each item accepts a choice or free text). The response returns the question's ID.
+- Waiting for a reply: wait using the question ID. If the CLI is available, run `dura wait <questionId>` in the background (it polls the server every 10 seconds, prints the answers, and exits with code 0 once answered—waiting does not run the model or consume turns; if network errors, 5xx, or 429 occur 30 times in a row (~5 minutes), it exits with an error (1 or 2), in which case check with `dura question` and wait again). With MCP only, call `wait_for_answer` and call it again while unanswered. Once answered, status is already back to `active`, so continue working according to the answers.
+- On `closed` (the human changed status or a newer question replaced it): stop waiting for that question and re-read the state (`dura show`). If a newer question is open, wait on its ID; otherwise decide from the status note and unread journal entries.
+- On `expired` (12 hours after the question for the CLI, 60 minutes for MCP): stop waiting and end the session. On expiry, the server appends a note to the status note and leaves status as `waiting`; if the human replies later, the next session resumes by reading the `decision` entry in the journal.
 - All done criteria in `goal` are met: set `completed` and write a short summary in `statusNote`.
 - Resuming work: set back to `active`.
 
@@ -195,6 +201,15 @@ Sub-agents read only what their task requires and do not write the summary.
 curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"status": "waiting", "statusNote": "Should the CLI be named agent-state or dura?"}' \
   "$DURA_URL/api/states/$S"
+```
+
+Example with multiple-choice questions (`questions` is only valid with `waiting`; each item has `text` and `options` with `label` and optional `description`):
+
+```bash
+jq -n '{status: "waiting", statusNote: "Two things to decide.",
+  questions: [{text: "CLI name?", options: [{label: "dura"}, {label: "agent-state", description: "Longer, but self-explanatory"}]},
+              {text: "Ship this week?", options: [{label: "Yes"}, {label: "No"}]}]}' |
+  curl -sS -X PATCH -H "$AUTH" -H "Content-Type: application/json" --data-binary @- "$DURA_URL/api/states/$S"
 ```
 
 ## Using the dura CLI
@@ -215,8 +230,14 @@ The CLI uses `DURA_URL`, `DURA_TOKEN`, and `DURA_STATE` directly. The curl steps
 | Append a work report | `dura log --kind report < report.md` (or `dura log --kind report "body"` for short notes) |
 | Partially replace a section | `dura section replace tasks --version 7 --old "- [ ] CI" --new "- [x] CI"` |
 | Write a whole section | `dura section put plan --version 3 < plan.md` (omit `--version` to create) |
-| Change status | `dura status waiting --note "Which CLI name do you prefer?"` |
+| Change status | `dura status waiting --note "Which CLI name do you prefer?"` (pass `--questions q.json` for choices, `-` for stdin) |
+| Wait for a question reply (run in the background; exit 0 answered, 3 expired/closed; retries network errors every 10 s and errors out after 30 consecutive failures) | `dura wait <questionId>` |
+| Read a question and its answers immediately | `dura question <questionId>` |
 | Change title | `dura title "Rewrite search (phase 2)"` |
+| List connections (related states) | `dura connections` |
+| Create a connection (confirm with user first; provide descriptions from both sides) | `dura connect dura-ph2 --description "Previous state" --other-description "Next state"` |
+| Edit connection descriptions | `dura connection edit dura-ph2 --description "Phase 2: API design rationale"` (`--other-description` also supported) |
+| Delete a connection (confirm with user first) | `dura disconnect dura-ph2` |
 | Upload an image (e.g., screenshot; prints Markdown to stdout) | `dura image put shot.png --alt "Settings"` |
 | Download an image referenced as `![...](/api/states/<state>/images/<imageId>)` | `dura image get <imageId> -o shot.png` |
 | List accessible states | `dura list` |
@@ -267,8 +288,14 @@ Pass the state ID in each tool's `state` argument. The workflow is identical to 
 | `append_journal` | `dura log` | `state`, `body`, `kind` |
 | `upload_image` | `dura image put` | `state`, `data` (base64), `alt` |
 | `get_image` | `dura image get` | `state`, `imageId` |
-| `set_status` | `dura status` | `state`, `status`, `note` |
+| `get_question` | `dura question` | `state`, `questionId` |
+| `wait_for_answer` | `dura wait` | `state`, `questionId` (waits up to 50 s on the server; call again if unanswered) |
+| `set_status` | `dura status` | `state`, `status`, `note`, `questions` |
 | `set_title` | `dura title` | `state`, `title` |
+| `list_connections` | `dura connections` | `state` |
+| `create_connection` | `dura connect` | `state`, `other`, `description`, `otherDescription` |
+| `update_connection` | `dura connection edit` | `state`, `other`, `description`, `otherDescription` |
+| `delete_connection` | `dura disconnect` | `state`, `other` |
 
 ## Handling errors
 

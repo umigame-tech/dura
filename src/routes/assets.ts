@@ -103,6 +103,7 @@ h2 { font-size: 1.15rem; margin: 28px 0 10px; }
 .journal .kind { font-weight: 600; color: var(--text); }
 .pager { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 8px 0 16px; }
 form.stack { display: grid; gap: 10px; }
+.new-connection > .stack { display: grid; gap: 10px; }
 label { font-weight: 600; font-size: 0.9rem; }
 input[type=text], input[type=url], input[type=password], select, textarea {
   width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit;
@@ -127,9 +128,21 @@ button.danger { background: transparent; border-color: #c4473a; color: #c4473a; 
 .diff .add::before { content: "+ "; } .diff .del::before { content: "- "; } .diff .same::before { content: "  "; }
 table.list { width: 100%; border-collapse: collapse; } table.list td, table.list th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 details summary { cursor: pointer; }
+.reply { margin: 12px 0 4px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.reply h2 { margin: 0; font-size: 1.05rem; }
+.reply fieldset { border: none; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
+.reply legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
+.reply label.choice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-weight: normal; font-size: 1rem; cursor: pointer; }
+.reply label.choice:has(input:checked) { border-color: var(--accent); }
+.reply label.choice input { margin-top: 0.25em; flex: none; width: 1.1em; height: 1.1em; }
+.reply .description { display: block; }
 textarea.dropping { outline: 2px dashed var(--accent); outline-offset: 2px; }
 .image-row { margin-top: -4px; }
 .image-row .flash { flex-basis: 100%; margin: 0; white-space: pre-line; }
+.connection-list { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 6px; }
+.connection-list li { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+.connection-list .title, .card .row > a.title { font-weight: 600; }
+.connection-list .description { color: var(--muted); font-size: 0.9em; margin-top: 2px; white-space: pre-line; overflow-wrap: anywhere; }
 .image-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
 .image-list li { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); gap: 14px; align-items: start; margin: 0; }
 .image-list img { display: block; max-width: 100%; max-height: 200px; border-radius: 6px; background: var(--code); }
@@ -315,6 +328,8 @@ async function addImages(area, files, errEl) {
   const marks = files.map(() => "![Uploading image " + ++uploadCount + "…]()");
   area.focus();
   area.setRangeText(marks.join("\\n"), area.selectionStart, area.selectionEnd, "end");
+  // setRangeText fires no input event; send one so listeners (such as the reply form's "Other") see the new text.
+  area.dispatchEvent(new Event("input", { bubbles: true }));
   const form = area.form;
   if (form) form.dataset.uploading = String(Number(form.dataset.uploading || 0) + files.length);
   const failures = [];
@@ -398,6 +413,51 @@ for (const area of document.querySelectorAll("textarea[data-images]")) {
       }
     });
   }
+}
+
+// New-state form: the description labels name the typed title and the chosen state, choosing a state makes the
+// descriptions required, and a button swaps them (for connecting a new state that comes before the chosen one).
+// Without JS the labels stay generic, and a blank description gets the server's error page.
+const connectSelect = document.querySelector("[data-connect-select]");
+if (connectSelect) {
+  const form = connectSelect.form;
+  const titleInput = form.querySelector("input[name=title]");
+  const [mine, theirs] = form.querySelectorAll("[data-connect-description]");
+  const quoted = (text) => "\u201c" + text + "\u201d";
+  const sync = () => {
+    const option = connectSelect.selectedOptions[0];
+    const chosen = Boolean(option && option.value);
+    const other = chosen ? quoted(option.dataset.title) : "the chosen state";
+    const title = titleInput && titleInput.value.trim() ? quoted(titleInput.value.trim()) : "the new state";
+    for (const el of form.querySelectorAll("[data-connect-label]")) el.textContent = el.dataset.connectLabel === "new" ? title : other;
+    mine.required = theirs.required = chosen;
+  };
+  connectSelect.addEventListener("change", sync);
+  if (titleInput) titleInput.addEventListener("input", sync);
+  // A blank required description inside the closed section could not be shown to the human: open the section first.
+  for (const area of [mine, theirs]) area.addEventListener("invalid", () => { connectSelect.closest("details").open = true; });
+  sync();
+  const swap = form.querySelector("[data-connect-swap]");
+  form.querySelector("[data-connect-swap-row]").hidden = false;
+  swap.addEventListener("click", () => {
+    [mine.value, theirs.value] = [theirs.value, mine.value];
+  });
+}
+
+// Reply form: an answer of one's own (typed, or an image added) picks "Other" for that question, and "Other" asks
+// for that answer. Without JS the human picks "Other" themselves.
+for (const radio of document.querySelectorAll("input[type=radio][data-other]")) {
+  const area = document.getElementById(radio.dataset.other);
+  if (!area) continue;
+  const sync = () => { area.required = radio.checked; };
+  for (const r of document.querySelectorAll('input[type=radio][name="' + radio.name + '"]')) r.addEventListener("change", sync);
+  area.addEventListener("input", () => {
+    if (area.value.trim() && !radio.checked) {
+      radio.checked = true;
+      sync();
+    }
+  });
+  sync();
 }
 
 // Side menu: on a wide screen the toggle collapses it (remembered in a cookie); on a narrow one it opens an overlay.

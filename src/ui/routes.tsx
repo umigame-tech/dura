@@ -2,13 +2,33 @@ import { count, eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { createToken, endSession, HUMAN_ACTOR, listTokens, publicOrigin, revokeToken, type Token } from "../auth";
-import { passkeys, pushSubscriptions, STATE_STATUSES, webhooks, WEBHOOK_KINDS, type StateStatus, type WebhookKind } from "../db/schema";
+import {
+  passkeys,
+  pushSubscriptions,
+  STATE_STATUSES,
+  webhooks,
+  WEBHOOK_KINDS,
+  type QuestionItem,
+  type StateStatus,
+  type WebhookKind,
+} from "../db/schema";
+import {
+  checkConnectionInput,
+  type Connection,
+  createConnection,
+  deleteConnection,
+  getConnection,
+  listConnections,
+  updateConnection,
+} from "../connections";
 import type { AppEnv } from "../env";
 import { deleteImage, imageMarkdown, imagePath, listImages } from "../images";
-import { ApiError } from "../lib/errors";
+import { ApiError, badRequest } from "../lib/errors";
 import { renderMarkdown } from "../lib/markdown";
 import { ID_PATTERN_SOURCE, nowIso, randomToken, SECTION_NAME_PATTERN_SOURCE } from "../lib/util";
 import { getVapidKeys, notifyStatusChange, pushTo, reachFetch, testNotification, UnreachableError, webhookRequest } from "../notify";
+import { CONNECTION_LIMITS, QUESTION_LIMITS } from "../ops/spec";
+import { answerQuestion, getQuestion, openQuestion, type Question } from "../questions";
 import { passkeyCount } from "../routes/webauthn";
 import {
   appendJournal,
@@ -142,6 +162,8 @@ ui.get("/", async (c) => {
   const states = await listStates(c.get("deps").db);
   const open = states.filter((s) => s.status === "waiting" || s.status === "active");
   const closed = states.filter((s) => s.status === "completed" || s.status === "abandoned");
+  // "?connect=<id>" (the link on a state's connections page) opens the form with that state chosen to connect to.
+  const connectTo = states.find((s) => s.id === c.req.query("connect"))?.id;
   return page(
     c,
     "dura",
@@ -157,7 +179,7 @@ ui.get("/", async (c) => {
           <StateList states={closed} />
         </details>
       )}
-      <h2>New state</h2>
+      <h2 id="new">New state</h2>
       <form class="card stack" method="post" action="/states">
         <div class="grid2">
           <div>
@@ -171,6 +193,7 @@ ui.get("/", async (c) => {
         </div>
         <label for="goal">Goal (optional, becomes the goal section)</label>
         <textarea id="goal" name="goal" class="short" placeholder="What should be achieved, and how do we know it is done?"></textarea>
+        {states.length > 0 && <NewStateConnection states={states} selected={connectTo} />}
         <div>
           <button type="submit">Create</button>
         </div>
@@ -200,10 +223,69 @@ function StateList(props: { states: State[] }) {
   );
 }
 
+/**
+ * The part of the new-state form that connects the new state to an existing one. The descriptions default to the
+ * usual case, a new phase after the chosen state, and a button (shown by app.js) swaps them. Without JS the labels
+ * say "the new state" and "the chosen state"; app.js puts the typed title and the chosen state's title in them.
+ */
+function NewStateConnection(props: { states: State[]; selected?: string }) {
+  return (
+    <details class="new-connection" open={props.selected !== undefined}>
+      <summary>Connect to an existing state (optional)</summary>
+      <div class="stack spaced">
+        <label>
+          State to connect
+          <select name="connectTo" data-connect-select>
+            <option value="">Do not connect</option>
+            {props.states.map((s) => (
+              <option value={s.id} selected={s.id === props.selected} data-title={s.title}>
+                {s.title} ({s.id})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Seen from <span data-connect-label="new">the new state</span>, what is <span data-connect-label="other">the chosen state</span>?
+          <textarea name="description" class="short" maxlength={CONNECTION_LIMITS.description} data-connect-description>
+            The previous state
+          </textarea>
+        </label>
+        <label>
+          Seen from <span data-connect-label="other">the chosen state</span>, what is <span data-connect-label="new">the new state</span>?
+          <textarea name="otherDescription" class="short" maxlength={CONNECTION_LIMITS.description} data-connect-description>
+            The next state
+          </textarea>
+        </label>
+        <div data-connect-swap-row hidden>
+          <button type="button" class="secondary" data-connect-swap>
+            Swap the descriptions
+          </button>
+        </div>
+      </div>
+    </details>
+  );
+}
+
 ui.post("/states", async (c) => {
+  const { db } = c.get("deps");
   const f = await form(c);
   const sections = f.goal?.trim() ? { goal: f.goal } : undefined;
-  const state = await createState(c.get("deps").db, { id: f.id || undefined, title: f.title ?? "", sections }, HUMAN_ACTOR);
+  const otherId = f.connectTo?.trim();
+  const link = otherId
+    ? { other: otherId, description: crlfToLf(f.description ?? ""), otherDescription: crlfToLf(f.otherDescription ?? "") }
+    : undefined;
+  // Checked before the state is made, so that a mistake in the connection does not leave a state behind unconnected.
+  // A blank description gets the error page, as on the other forms here; with JS, choosing a state makes them required.
+  if (link) await checkConnectionInput(db, link);
+  const state = await createState(db, { id: f.id || undefined, title: f.title ?? "", sections }, HUMAN_ACTOR);
+  if (!link) return c.redirect(stateUrl(state.id));
+  try {
+    await createConnection(db, state.id, link, HUMAN_ACTOR);
+  } catch (err) {
+    // The state exists now (the chosen one may have been deleted meanwhile): connecting is offered again on its page.
+    if (!(err instanceof ApiError)) throw err;
+    return c.redirect(connectionsUrl(state.id, `?done=connect-failed&other=${encodeURIComponent(link.other)}#connect`));
+  }
   return c.redirect(stateUrl(state.id));
 });
 
@@ -233,6 +315,7 @@ ui.get("/s/:id", async (c) => {
   const sectionParam = c.req.query("section");
   const currentName = sectionParam ?? sections[0]?.name;
   const current = sections.find((s) => s.name === currentName);
+  const [question, connections] = await Promise.all([openQuestion(db, state), listConnections(db, id)]);
 
   return page(
     c,
@@ -240,8 +323,10 @@ ui.get("/s/:id", async (c) => {
     <>
       <h1>{state.title}</h1>
       <p class="muted">
-        {state.id} · updated <Time iso={state.updatedAt} /> · <a href={`/s/${encodeURIComponent(id)}/images`}>Images</a>
+        {state.id} · updated <Time iso={state.updatedAt} /> · <a href={`/s/${encodeURIComponent(id)}/images`}>Images</a> ·{" "}
+        <a href={connectionsUrl(id)}>Connections</a>
       </p>
+      {connections.length > 0 && <ConnectionList connections={connections} />}
 
       <div class={`card status-box ${state.status}`}>
         <div class="row">
@@ -249,6 +334,7 @@ ui.get("/s/:id", async (c) => {
           {state.status === "waiting" && <strong>An agent is waiting for your decision.</strong>}
         </div>
         {state.statusNote ? <Markdown source={state.statusNote} /> : <p class="muted">No status note.</p>}
+        {question && <ReplyForm stateId={id} question={question} />}
         <details>
           <summary class="muted">Change status</summary>
           <form class="stack" method="post" action={`/s/${encodeURIComponent(id)}/status`}>
@@ -336,6 +422,91 @@ ui.get("/s/:id", async (c) => {
   );
 });
 
+/**
+ * The reply to the open question: for each item its choices and an "Other" answer in the human's own words, always
+ * offered; for a question without items (the status note is the question), only their own words. Every item must be
+ * answered. Without JS the human picks "Other" themselves; app.js picks it once they type in its text.
+ * maxlength does not stop images inserted by app.js; an answer they push over it gets the server's error page, whose
+ * back link returns to the form with the text kept. Keeping the form on the error page would need a re-rendered form
+ * with the posted values, which no other form here does yet.
+ */
+function ReplyForm(props: { stateId: string; question: Question }) {
+  const { stateId, question } = props;
+  const items: (QuestionItem | undefined)[] = question.items.length > 0 ? question.items : [undefined];
+  return (
+    <form class="stack reply" method="post" action={`/s/${encodeURIComponent(stateId)}/questions/${encodeURIComponent(question.id)}/answer`}>
+      <h2>Reply</h2>
+      {items.map((item, i) =>
+        item ? (
+          <fieldset class="question">
+            <legend>
+              {items.length > 1 ? `${i + 1}. ` : ""}
+              {item.text}
+            </legend>
+            {item.options.map((o, j) => (
+              <label class="choice">
+                <input type="radio" name={`a${i}`} value={String(j)} required />
+                <span>
+                  {o.label}
+                  {o.description && <span class="muted description">{o.description}</span>}
+                </span>
+              </label>
+            ))}
+            <label class="choice">
+              <input type="radio" name={`a${i}`} value="other" required data-other={`o${i}`} />
+              <span>Other</span>
+            </label>
+            <textarea
+              name={`o${i}`}
+              id={`o${i}`}
+              class="short"
+              maxlength={QUESTION_LIMITS.other}
+              placeholder="Your own answer (choose Other)"
+              aria-label={`Other answer to ${item.text}`}
+              data-images={stateId}
+            ></textarea>
+          </fieldset>
+        ) : (
+          <>
+            <input type="hidden" name={`a${i}`} value="other" />
+            <textarea
+              name={`o${i}`}
+              class="short"
+              required
+              maxlength={QUESTION_LIMITS.other}
+              placeholder="Your answer"
+              aria-label="Your answer"
+              data-images={stateId}
+            ></textarea>
+          </>
+        ),
+      )}
+      <div>
+        <button type="submit">Send reply</button>
+      </div>
+    </form>
+  );
+}
+
+/** The answers from the reply form, as answerQuestion takes them (it checks them against the question too). */
+function replyAnswers(question: Question, f: Record<string, string>): QuestionAnswerInput[] {
+  const count = Math.max(question.items.length, 1);
+  return Array.from({ length: count }, (_, i) => {
+    const which = count > 1 ? `question ${i + 1}` : "the question";
+    const picked = f[`a${i}`] ?? "";
+    const other = crlfToLf(f[`o${i}`] ?? "");
+    // The radios are required, so a browser asks for a pick; should one skip that, a written answer counts as "Other".
+    if (picked === "other" || (picked === "" && other.trim())) {
+      if (!other.trim()) throw badRequest(`Write your own answer to ${which}, or pick one of its choices.`);
+      return { other };
+    }
+    if (/^\d+$/.test(picked)) return { choice: Number(picked) };
+    throw badRequest(`Answer every question: pick a choice or write your own answer to ${which}.`);
+  });
+}
+
+type QuestionAnswerInput = { choice: number } | { other: string };
+
 function SectionView(props: { stateId: string; section: Section }) {
   const { stateId, section } = props;
   return (
@@ -371,6 +542,25 @@ ui.post("/s/:id/status", async (c) => {
   );
   notifyStatusChange(deps, state, previous, HUMAN_ACTOR, publicOrigin(c));
   return c.redirect(stateUrl(id));
+});
+
+ui.post("/s/:id/questions/:questionId/answer", async (c) => {
+  const deps = c.get("deps");
+  const id = c.req.param("id");
+  const questionId = c.req.param("questionId");
+  const f = await form(c);
+  const question = await getQuestion(deps.db, id, questionId);
+  // A reply sent twice (a double tap on a slow connection, one after the other or both in flight at once) shows the
+  // recorded reply rather than an error. answerQuestion is what finds the question answered, in either case.
+  const recorded = (seq: unknown) => c.redirect(`${stateUrl(id)}#j${seq}`);
+  try {
+    const { state, previous, entry } = await answerQuestion(deps.db, id, questionId, replyAnswers(question, f), HUMAN_ACTOR);
+    notifyStatusChange(deps, state, previous, HUMAN_ACTOR, publicOrigin(c));
+    return recorded(entry.seq);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "already_answered") return recorded(err.details.answerSeq);
+    throw err;
+  }
 });
 
 ui.post("/s/:id/journal", async (c) => {
@@ -456,6 +646,209 @@ ui.post("/s/:id/images/:imageId/delete", async (c) => {
   const { id, imageId } = c.req.param();
   const { bytesRemoved } = await deleteImage(db, images, id, imageId);
   return c.redirect(`/s/${encodeURIComponent(id)}/images?deleted=${bytesRemoved ? "1" : "bytes-left"}`);
+});
+
+// ---------------------------------------------------------------------------
+// Connections
+
+const connectionsUrl = (id: string, query = "") => `/s/${encodeURIComponent(id)}/connections${query}`;
+
+/** The connected states on a state's page: a link to each, with what it is to this state. */
+function ConnectionList(props: { connections: Connection[] }) {
+  return (
+    <ul class="connection-list">
+      {props.connections.map((conn) => (
+        <li>
+          <div class="row">
+            <StatusBadge status={conn.other.status} />
+            <a href={stateUrl(conn.other.id)} class="title">
+              {conn.other.title}
+            </a>
+            <span class="muted">{conn.other.id}</span>
+          </div>
+          <div class="description">{conn.description}</div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The two descriptions of a connection, each asked as seen from one state, with both titles in the labels so the human
+ * writes each one from the right side.
+ */
+function DescriptionFields(props: { self: { title: string }; other: { title: string }; conn?: Connection }) {
+  const { self, other, conn } = props;
+  return (
+    <>
+      <label>
+        Seen from “{self.title}”, what is “{other.title}”?
+        <textarea name="description" class="short" required maxlength={CONNECTION_LIMITS.description} placeholder="e.g. The previous phase: the history of the API design">
+          {conn?.description ?? ""}
+        </textarea>
+      </label>
+      <label>
+        Seen from “{other.title}”, what is “{self.title}”?
+        <textarea name="otherDescription" class="short" required maxlength={CONNECTION_LIMITS.description} placeholder="e.g. The next phase">
+          {conn?.otherDescription ?? ""}
+        </textarea>
+      </label>
+    </>
+  );
+}
+
+const CONNECTION_FLASH: Record<string, string> = {
+  created: "Connected the states.",
+  saved: "Saved the descriptions.",
+  deleted: "Removed the connection.",
+};
+const CONNECTION_ERRORS: Record<string, string> = {
+  "connect-failed": "Created the state, but could not connect it, and the descriptions you wrote were not saved. Try connecting it again below.",
+};
+
+ui.get("/s/:id/connections", async (c) => {
+  const { db } = c.get("deps");
+  const id = c.req.param("id");
+  const state = await getState(db, id);
+  const [connections, states] = await Promise.all([listConnections(db, id), listStates(db)]);
+  const connected = new Set(connections.map((conn) => conn.other.id));
+  const candidates = states.filter((s) => s.id !== id && !connected.has(s.id)).sort((a, b) => a.title.localeCompare(b.title));
+  // Connecting is two steps, so that the description fields can name the other state in their labels without JS.
+  const otherId = c.req.query("other");
+  const other = otherId ? candidates.find((s) => s.id === otherId) : undefined;
+  const flash = CONNECTION_FLASH[c.req.query("done") ?? ""];
+  const failure = CONNECTION_ERRORS[c.req.query("done") ?? ""];
+  return page(
+    c,
+    `Connections of ${state.title}`,
+    <>
+      <p>
+        <a href={stateUrl(id)}>← {state.title}</a>
+      </p>
+      <h1>Connections</h1>
+      {flash && <Flash kind="ok">{flash}</Flash>}
+      {failure && <Flash kind="error">{failure}</Flash>}
+      {otherId && !other && (
+        <Flash kind="error">
+          “{otherId}” cannot be connected: it does not exist, is this state, or is already connected. Choose another state below.
+        </Flash>
+      )}
+      <p class="muted">
+        A connection links two states, such as phases of the same work, so that humans and agents can follow one to the other.
+        Each state shows what the other state is to it.
+      </p>
+      {connections.length === 0 && <p class="muted">No connections yet.</p>}
+      {connections.map((conn) => {
+        const base = connectionsUrl(id, `/${encodeURIComponent(conn.other.id)}`);
+        return (
+          <div class="card" id={`connection-${conn.other.id}`}>
+            <div class="row">
+              <StatusBadge status={conn.other.status} />
+              <a href={stateUrl(conn.other.id)} class="title">
+                {conn.other.title}
+              </a>
+              <span class="muted">
+                {conn.other.id} · {conn.updatedBy} · <Time iso={conn.updatedAt} />
+              </span>
+            </div>
+            <form class="stack spaced" method="post" action={base}>
+              <input type="hidden" name="descriptionWas" value={conn.description} />
+              <input type="hidden" name="otherDescriptionWas" value={conn.otherDescription} />
+              <DescriptionFields self={state} other={conn.other} conn={conn} />
+              <div>
+                <button type="submit">Save</button>
+              </div>
+            </form>
+            <details class="spaced">
+              <summary class="muted">Remove…</summary>
+              <form method="post" action={`${base}/delete`}>
+                <p>
+                  Both states stop showing this connection, and its descriptions are lost. The states themselves are not changed.
+                </p>
+                <button class="danger" type="submit">
+                  Remove this connection
+                </button>
+              </form>
+            </details>
+          </div>
+        );
+      })}
+
+      <h2 id="connect">Connect a state</h2>
+      <p class="muted">
+        Starting the next phase? <a href={`/?connect=${encodeURIComponent(id)}#new`}>Create a new state connected to this one</a>.
+      </p>
+      {other ? (
+        <form class="card stack" method="post" action={connectionsUrl(id)}>
+          <input type="hidden" name="other" value={other.id} />
+          <p>
+            Connect “{state.title}” and “{other.title}” <span class="muted">({other.id})</span>.{" "}
+            <a href={connectionsUrl(id, "#connect")}>Choose another state</a>
+          </p>
+          <DescriptionFields self={state} other={other} />
+          <div>
+            <button type="submit">Connect</button>
+          </div>
+        </form>
+      ) : candidates.length === 0 ? (
+        <p class="muted">Every other state is already connected, or there is no other state.</p>
+      ) : (
+        <form class="card stack" method="get" action={connectionsUrl(id)}>
+          <label>
+            State to connect
+            <select name="other" required>
+              {candidates.map((s) => (
+                <option value={s.id}>
+                  {s.title} ({s.id})
+                </option>
+              ))}
+            </select>
+          </label>
+          <div>
+            <button type="submit">Continue</button>
+          </div>
+        </form>
+      )}
+    </>,
+  );
+});
+
+// A description that is only whitespace passes the browser's required check (a textarea takes no pattern) and gets the
+// server's error page, whose back link returns to the form with the text kept, as on the other forms here. Keeping the
+// form on the error page would need a re-rendered form with the posted values, which no form here does yet.
+ui.post("/s/:id/connections", async (c) => {
+  const id = c.req.param("id");
+  const f = await form(c);
+  const conn = await createConnection(
+    c.get("deps").db,
+    id,
+    { other: f.other ?? "", description: crlfToLf(f.description ?? ""), otherDescription: crlfToLf(f.otherDescription ?? "") },
+    HUMAN_ACTOR,
+  );
+  return c.redirect(connectionsUrl(id, `?done=created#connection-${encodeURIComponent(conn.other.id)}`));
+});
+
+ui.post("/s/:id/connections/:other", async (c) => {
+  const { id, other } = c.req.param();
+  const f = await form(c);
+  // Only the descriptions the human changed are saved, so a description an agent changed while the page was open is
+  // kept unless the human edited that same one (edits are last-write-wins, as in the API).
+  const patch: { description?: string; otherDescription?: string } = {};
+  for (const name of ["description", "otherDescription"] as const) {
+    const value = crlfToLf(f[name] ?? "");
+    const was = f[`${name}Was`];
+    if (was === undefined || value.trim() !== crlfToLf(was).trim()) patch[name] = value;
+  }
+  // Nothing changed: still a 404 for a connection that is gone, as a save would give.
+  if (Object.keys(patch).length === 0) await getConnection(c.get("deps").db, id, other);
+  else await updateConnection(c.get("deps").db, id, other, patch, HUMAN_ACTOR);
+  return c.redirect(connectionsUrl(id, `?done=saved#connection-${encodeURIComponent(other)}`));
+});
+
+ui.post("/s/:id/connections/:other/delete", async (c) => {
+  const { id, other } = c.req.param();
+  await deleteConnection(c.get("deps").db, id, other);
+  return c.redirect(connectionsUrl(id, "?done=deleted"));
 });
 
 // ---------------------------------------------------------------------------

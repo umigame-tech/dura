@@ -6,6 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import type { DB } from "../src/db";
 import * as schema from "../src/db/schema";
+import { createConnection, deleteConnection, listConnections, updateConnection } from "../src/connections";
+import { answerQuestion, getQuestion, readQuestion } from "../src/questions";
 import { deleteImage, getImage, listImages, r2ImageStore, uploadImage } from "../src/images";
 import {
   appendJournal,
@@ -125,6 +127,38 @@ describe("atomic writes on D1", () => {
     expect((await listJournal(db, "w")).map((e) => e.body)).toEqual(["Status changed from **active** to **waiting**.\n\nQ"]);
   });
 
+  it("opens a question with waiting and records the reply together with the status", async () => {
+    await createState(db, { id: "qa", title: "Q" }, "me");
+    const items = [{ text: "Which?", options: [{ label: "A" }, { label: "B" }] }];
+    const { question } = await updateState(db, "qa", { status: "waiting", statusNote: "Pick", questions: items }, "me");
+    expect((await findState(db, "qa"))?.questionId).toBe(question!.id);
+    expect((await getQuestion(db, "qa", question!.id)).items).toEqual(items);
+
+    // Two concurrent replies: one is recorded, the other is told the question was answered.
+    const results = await Promise.allSettled([
+      answerQuestion(db, "qa", question!.id, [{ choice: 1 }], "owner"),
+      answerQuestion(db, "qa", question!.id, [{ other: "C" }], "owner"),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await findState(db, "qa")).toMatchObject({ status: "active", statusNote: null, questionId: null });
+    const decisions = (await listJournal(db, "qa")).filter((e) => e.kind === "decision");
+    expect(decisions).toHaveLength(1);
+    expect((await getQuestion(db, "qa", question!.id)).answerSeq).toBe(decisions[0]!.seq);
+  });
+
+  it("expires a wait once and adds that to the status note", async () => {
+    await createState(db, { id: "qx", title: "Q" }, "me");
+    const { question } = await updateState(db, "qx", { status: "waiting", statusNote: "Pick" }, "me");
+    await d1.prepare("UPDATE questions SET created_at = ? WHERE state_id = 'qx'").bind(new Date(Date.now() - 2 * 3600_000).toISOString()).run();
+    const read = () => readQuestion(db, "qx", question!.id, { waiter: "mcp", mayWrite: true });
+    const results = await Promise.all([read(), read()]);
+    expect(results.map((r) => r.status)).toEqual(["expired", "expired"]);
+    const state = await findState(db, "qx");
+    expect(state?.status).toBe("waiting");
+    expect(state?.statusNote?.match(/stopped waiting for an answer/g)).toHaveLength(1);
+    expect((await getQuestion(db, "qx", question!.id)).waitExpiredAt).not.toBeNull();
+  });
+
   it("gives concurrent creates with the same title different generated ids", async () => {
     await createState(db, { title: "Race" }, "me");
     const created = await Promise.all([1, 2, 3].map(() => createState(db, { title: "Race" }, "me")));
@@ -232,5 +266,20 @@ describe("atomic writes on D1", () => {
     expect(await count("images", "img")).toBe(0);
     expect(await proxy.env.IMAGES.head(`img/${image.id}`)).toBeNull();
     await expect(deleteImage(db, store, "img", image.id)).rejects.toMatchObject({ code: "image_not_found" });
+  });
+  it("keeps one connection per pair and shows each side to its own state", async () => {
+    await createState(db, { id: "conn-a", title: "A" }, "me");
+    await createState(db, { id: "conn-b", title: "B" }, "me");
+    await createConnection(db, "conn-b", { other: "conn-a", description: "A, seen from B", otherDescription: "B, seen from A" }, "me");
+    await expect(
+      createConnection(db, "conn-a", { other: "conn-b", description: "x", otherDescription: "y" }, "me"),
+    ).rejects.toMatchObject({ code: "already_exists" });
+    expect((await listConnections(db, "conn-a")).map((c) => [c.other.id, c.description])).toEqual([["conn-b", "B, seen from A"]]);
+    expect((await listConnections(db, "conn-b")).map((c) => [c.other.id, c.description])).toEqual([["conn-a", "A, seen from B"]]);
+    const updated = await updateConnection(db, "conn-a", "conn-b", { otherDescription: "Changed" }, "me");
+    expect(updated).toMatchObject({ description: "B, seen from A", otherDescription: "Changed" });
+    await deleteConnection(db, "conn-b", "conn-a");
+    expect(await listConnections(db, "conn-a")).toEqual([]);
+    await expect(deleteConnection(db, "conn-a", "conn-b")).rejects.toMatchObject({ code: "not_found" });
   });
 });

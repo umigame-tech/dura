@@ -13,6 +13,8 @@ export const states = sqliteTable(
     title: text("title").notNull(),
     status: text("status", { enum: STATE_STATUSES }).notNull().default("active"),
     statusNote: text("status_note"),
+    // The open question while the status is waiting (questions.id), else null.
+    questionId: text("question_id"),
     createdAt: text("created_at").notNull().default(now),
     updatedAt: text("updated_at").notNull().default(now),
   },
@@ -113,6 +115,63 @@ export const images = sqliteTable(
     createdAt: text("created_at").notNull().default(now),
   },
   (t) => [primaryKey({ columns: [t.stateId, t.id] })],
+);
+
+// What an agent asked the human when it set the status to waiting: the items (each a question with its options),
+// and once the human replied, the answers and the seq of the journal entry that records them.
+export const questions = sqliteTable(
+  "questions",
+  {
+    stateId: text("state_id")
+      .notNull()
+      .references(() => states.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    items: text("items", { mode: "json" }).$type<QuestionItem[]>().notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull().default(now),
+    answers: text("answers", { mode: "json" }).$type<QuestionAnswer[] | null>(),
+    answeredBy: text("answered_by"),
+    answeredAt: text("answered_at"),
+    answerSeq: integer("answer_seq"),
+    // When an agent's wait first expired (the status note then told the human), else null.
+    waitExpiredAt: text("wait_expired_at"),
+  },
+  (t) => [primaryKey({ columns: [t.stateId, t.id] })],
+);
+
+export interface QuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface QuestionItem {
+  text: string;
+  options: QuestionOption[];
+}
+
+/** The option chosen (its index and label), or the free text given as "Other". */
+export type QuestionAnswer = { choice: number; label: string } | { other: string };
+
+// An undirected link between two states, at most one per pair. stateA < stateB (by id), so the pair has one row.
+// Each side has its own description: descriptionFromA says what B is to A, descriptionFromB what A is to B,
+// and each state shows only its own side.
+export const connections = sqliteTable(
+  "connections",
+  {
+    stateA: text("state_a")
+      .notNull()
+      .references(() => states.id, { onDelete: "cascade" }),
+    stateB: text("state_b")
+      .notNull()
+      .references(() => states.id, { onDelete: "cascade" }),
+    descriptionFromA: text("description_from_a").notNull(),
+    descriptionFromB: text("description_from_b").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: text("created_at").notNull().default(now),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: text("updated_at").notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.stateA, t.stateB] }), index("connections_state_b_idx").on(t.stateB)],
 );
 
 // Named bearer tokens for agents. Only the SHA-256 hash of the secret is stored.

@@ -3,6 +3,7 @@ import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { atomic, type DB, type Write } from "./db";
 import {
   journalEntries,
+  questions,
   journalSummaries,
   journalSummaryRevisions,
   sectionRevisions,
@@ -13,6 +14,8 @@ import {
 import { ApiError, badRequest, isNotNullViolation, isUniqueViolation, notFound } from "./lib/errors";
 import { ID_PATTERN, nowIso, SECTION_NAME_PATTERN, slugify } from "./lib/util";
 import { JOURNAL_LIMIT, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
+import { connectionsMarkdown, type Connection } from "./connections";
+import { newQuestionId, parseQuestionItems, questionItemsMarkdown, type Question } from "./questions";
 
 export type State = typeof states.$inferSelect;
 export type Section = typeof sections.$inferSelect;
@@ -102,17 +105,22 @@ async function insertState(
   actor: string,
 ): Promise<State> {
   const ts = nowIso();
+  const status = input.status ?? "active";
+  // A state created waiting opens a question like any change into waiting (with no items: the note is the question).
+  const questionId = status === "waiting" ? newQuestionId() : null;
   // The state and its initial sections are written together, so a failure never leaves a half-created state.
   const writes: [Write, ...Write[]] = [
     db.insert(states).values({
       id,
       title,
-      status: input.status ?? "active",
+      status,
       statusNote: input.statusNote ?? null,
+      questionId,
       createdAt: ts,
       updatedAt: ts,
     }),
   ];
+  if (questionId) writes.push(db.insert(questions).values({ stateId: id, id: questionId, items: [], createdBy: actor, createdAt: ts }));
   for (const [name, content] of Object.entries(input.sections ?? {})) {
     writes.push(...sectionWrites(db, { stateId: id, name, content, version: 1, actor, ts }));
   }
@@ -138,9 +146,9 @@ const WRITE_ATTEMPTS = 20;
 export async function updateState(
   db: DB,
   id: string,
-  patch: { title?: string; status?: StateStatus; statusNote?: string | null },
+  patch: { title?: string; status?: StateStatus; statusNote?: string | null; questions?: unknown },
   actor: string,
-): Promise<{ state: State; previous: State }> {
+): Promise<{ state: State; previous: State; question?: Question }> {
   const title = patch.title?.trim();
   const statusNote = patch.statusNote === undefined ? undefined : patch.statusNote || null;
 
@@ -150,43 +158,78 @@ export async function updateState(
     if (patch.status !== undefined) assertStatus(patch.status);
     const status = patch.status ?? previous.status;
     const note = statusNote === undefined ? previous.statusNote : statusNote;
+    if (patch.questions !== undefined && status !== "waiting") {
+      throw badRequest("questions are only for status waiting: pass status waiting with them.");
+    }
+    const items = patch.questions === undefined ? undefined : parseQuestionItems(patch.questions);
     const ts = nowIso();
     const values: Partial<State> = { updatedAt: ts };
     if (title !== undefined) values.title = title;
 
-    if (status === previous.status && note === previous.statusNote) {
+    // A change into waiting, or new questions while waiting, opens a new question; leaving waiting closes it.
+    // A state left waiting without a question (from before questions existed) gets one the next time it is set waiting.
+    const opens = status === "waiting" && (previous.status !== "waiting" || previous.questionId === null || items !== undefined);
+    const question: Question | undefined = opens
+      ? {
+          stateId: id,
+          id: newQuestionId(),
+          items: items ?? [],
+          createdBy: actor,
+          createdAt: ts,
+          answers: null,
+          answeredBy: null,
+          answeredAt: null,
+          answerSeq: null,
+          waitExpiredAt: null,
+        }
+      : undefined;
+    const questionId = question ? question.id : status === "waiting" ? previous.questionId : null;
+
+    if (status === previous.status && note === previous.statusNote && questionId === previous.questionId) {
       // The status and its note stay as they are, so they are not written: a concurrent change to them is kept.
       await db.update(states).set(values).where(eq(states.id, id));
       return { state: { ...previous, ...values }, previous };
     }
 
-    // The change and its status entry are written together, and only if the status and note are still what was read.
-    // Otherwise the entry's seq is NULL, which fails the whole write; the state is then read again and the patch
-    // applied on top of it. So of two concurrent changes, each is recorded (and notified) from the status it replaced.
+    // The change and its status entry are written together, and only if the status, note and question are still
+    // what was read. Otherwise the entry's seq is NULL, which fails the whole write; the state is then read again and
+    // the patch applied on top of it. So of two concurrent changes, each is recorded (and notified) from the status it replaced.
     values.status = status;
     values.statusNote = note;
+    values.questionId = questionId;
     const head =
       status !== previous.status
         ? `Status changed from **${previous.status}** to **${status}**.`
-        : `Status note updated (status: **${status}**).`;
-    const body = note ? `${head}\n\n${note}` : head;
+        : question && previous.questionId !== null
+          ? `Question replaced (status: **${status}**).`
+          : question && note === previous.statusNote
+            ? `Question opened (status: **${status}**).`
+            : `Status note updated (status: **${status}**).`;
+    const parts = [head];
+    if (note) parts.push(note);
+    // The questions are kept in the journal too; a question without items is the status note above.
+    if (question && question.items.length > 0) parts.push(`Questions (${question.id}):\n\n${questionItemsMarkdown(question.items)}`);
+    const body = parts.join("\n\n");
     const seq = (await lastJournalSeq(db, id)) + 1;
     const unchanged = and(
       eq(states.id, id),
       eq(states.status, previous.status),
       previous.statusNote === null ? isNull(states.statusNote) : eq(states.statusNote, previous.statusNote),
+      previous.questionId === null ? isNull(states.questionId) : eq(states.questionId, previous.questionId),
     );
     try {
-      await atomic(db, [
+      const writes: [Write, ...Write[]] = [
         db
           .insert(journalEntries)
           .select(
             sql`select ${id}, case when exists (select 1 from ${states} where ${unchanged}) then ${seq} end, ${actor}, 'status', ${body}, ${ts}`,
           ),
-        db.update(states).set(values).where(eq(states.id, id)),
-      ]);
+      ];
+      if (question) writes.push(db.insert(questions).values(question));
+      writes.push(db.update(states).set(values).where(eq(states.id, id)));
+      await atomic(db, writes);
       // Built from what this call wrote, not read again: a later concurrent change is not reported (and notified) as this one.
-      return { state: { ...previous, ...values }, previous };
+      return { state: { ...previous, ...values }, previous, question };
     } catch (err) {
       // Another writer took this seq, or changed the status or note after it was read.
       if (!isUniqueViolation(err) && !isNotNullViolation(err, "journal_entries.seq")) throw err;
@@ -771,13 +814,25 @@ export function renderStateMarkdown(
   summary?: JournalSummary,
   maxChars?: number,
   latestSeq?: number,
+  question?: Question,
+  connections: Connection[] = [],
 ): string {
   const lines: string[] = [];
   lines.push(`# ${state.title}`, "");
   lines.push(`- id: ${state.id}`);
   lines.push(`- status: ${state.status}`);
   lines.push(`- updated: ${state.updatedAt}`);
+  // Right after the status, before the sections: what other states this one relates to (only this state's side).
+  if (connections.length > 0) lines.push("", "## Connections", "", connectionsMarkdown(connections).trimEnd());
   if (state.statusNote) lines.push("", "## Status note", "", state.statusNote.trim());
+  if (question) {
+    lines.push("", `## Open question ${question.id}`, "");
+    lines.push(
+      question.items.length > 0 ? questionItemsMarkdown(question.items) : "_The status note is the question._",
+      "",
+      "_Waiting for the human's decision._",
+    );
+  }
   lines.push("");
   if (summary) {
     lines.push("## Journal summary", "");

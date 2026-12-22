@@ -24,11 +24,16 @@ Always start from the summary, not from a seq remembered from an earlier session
 
 **Images** (PNG, JPEG, WebP, or GIF, up to 10 MB each) belong to a state and are embedded in Markdown across sections, journal entries, the summary, and status notes as `![alt](/api/states/:id/images/:imageId)`. Agents upload images with the `dura image put` CLI command or the `upload_image` MCP tool; humans upload them in the Web UI by pasting, dragging and dropping into the input field, or using the "Add image" button below it (which also offers the camera on smartphones). The button is shown only when JavaScript is enabled, and everything else continues to work without JavaScript. From the state's "Images" page, you can browse the state's images and copy their Markdown references. Images are never deleted automatically (earlier revisions and journal entries may still reference them), and only a human can delete an image uploaded by mistake from that list.
 
+**Connections** are undirected links connecting states split by development phase or major feature, with at most one connection per pair of states. Each connection holds two required descriptions—what B is to A, and what A is to B—and each state's page and API response shows only its own side. `GET /api/states/:id` (`show_state`) includes the list of connections (each connected state's ID, title, status, and description from this state's perspective) in both JSON and Markdown, placing it right after status and before sections in Markdown. The connected state's goal is not included, so agents read the other state only when relevant to their work. Humans see links and descriptions on the state page in the Web UI and can create, edit, and delete them on the "Connections" page (where input labels include both state titles). You can also pick an existing state to connect directly from the new-state form; the default descriptions are `"The previous state"` (existing state as seen from the new state) and `"The next state"` (new state as seen from the existing state), with a button to swap them (shown only when JavaScript is enabled). Opening the form via "Create a new state connected to this one" on the "Connections" page pre-selects that state. Agents create, edit, and delete connections via the CLI (`dura connect` / `dura connection edit` / `dura disconnect`, listed with `dura connections`) or MCP (`create_connection` / `update_connection` / `delete_connection`, listed with `list_connections`), requiring a token with write access to both states. Connections to states the token cannot read are omitted from listings so descriptions do not leak information about inaccessible states.
+
 Sub-agents only append `report` entries to the journal, while the orchestrator handles section updates.
 Because appends never conflict with each other, no locking or claim mechanism is needed.
 
 A state's status is one of `active`, `waiting`, `completed`, or `abandoned`.
 When it changes to `waiting` (awaiting a human decision) or `completed`, dura sends notifications via Web Push and Webhooks.
+When setting `waiting`, you can pass multiple questions (`questions`, each with body text and options having a short label and an optional description) in addition to the status note. Each question takes one answer—either one of the options or free text ("Other")—and all questions are answered at once. Every transition into `waiting` records a question with an ID and returns it in `question` on the response and in `GET /api/states/:id` (if no `questions` are provided, the status note acts as the question).
+Humans reply on the state page in the Web UI by selecting an option or entering "Other" (free text, with image upload support). The reply is appended to the journal as a `decision` summarizing the questions and answers, status returns to `active`, and the status note is cleared.
+Agents wait for a reply using the question ID. The CLI `dura wait <questionId>` polls the server every 10 seconds and prints the answers before exiting with code 0 (exit code 3 on expired or closed; transient network, 5xx, or 429 errors are retried on the next interval and exit with error code 1 or 2 after 30 consecutive failures, roughly 5 minutes; run it in the background so waiting consumes no model turns). Over MCP, `wait_for_answer` waits up to 50 seconds on the server per call and instructs the agent to call again if still unanswered. The server enforces the wait deadline from the question's creation time: 12 hours for the CLI and 60 minutes for MCP (shorter because every MCP call uses a model turn). Once past the deadline, it returns `expired` instructing the agent to end the session, and appends a note in English to the status note explaining that the agent stopped waiting (of the form `(The agent waiting with the CLI stopped waiting for an answer to question <id> at <timestamp>. ...)`, when using a writable token). On `closed` (the human changed status or a newer question replaced it), the agent re-reads the state. Because status stays `waiting`, if the human replies later it returns to `active` and the next session resumes by reading the `decision` entry in the journal. `dura question <questionId>` and `get_question` return the question and its answers immediately.
 
 ## API
 
@@ -36,7 +41,12 @@ When it changes to `waiting` (awaiting a human decision) or `completed`, dura se
 GET     /api/states                                   List states (?status=)
 POST    /api/states                                   Create a state {id?, title, status?, statusNote?, sections?}
 GET     /api/states/:id                               State, summary, all sections, and journal (?after=, ?limit=, ?maxChars=)
-PATCH   /api/states/:id                               {title?, status?, statusNote?}
+PATCH   /api/states/:id                               {title?, status?, statusNote?, questions?} (questions only when waiting)
+GET     /api/states/:id/questions/:questionId         Question and answers (?wait=<seconds> up to 50 s, ?waiter=cli|mcp for deadline; X-Question-Status: open / answered / closed / expired)
+GET     /api/states/:id/connections                   List connections (descriptions from this state's perspective)
+POST    /api/states/:id/connections                   Create a connection {other, description, otherDescription} (requires write access to both states)
+PATCH   /api/states/:id/connections/:other            Edit descriptions {description?, otherDescription?} (from this state's perspective)
+DELETE  /api/states/:id/connections/:other            Delete a connection
 GET     /api/states/:id/sections/:name                Get a section (ETag contains its version)
 PUT     /api/states/:id/sections/:name                Write a whole section (If-Match: version)
 POST    /api/states/:id/sections/:name/replace        Replace part of a section with old/new (If-Match required)
@@ -48,6 +58,8 @@ GET     /api/states/:id/journal                       Journal entries (?after=<s
 GET     /api/states/:id/journal/:seq                  One whole journal entry
 GET     /api/states/:id/journal/search                Search the journal (?q=, ?kind=, ?before=, ?limit=, ?maxChars=)
 POST    /api/states/:id/journal                       Append an entry {kind, body}, or raw Markdown body + ?kind=
+POST    /api/states/:id/images                        Upload an image (raw image bytes in body, ?alt= for returned Markdown; PNG / JPEG / WebP / GIF, up to 10 MB)
+GET     /api/states/:id/images/:imageId               Download an image (binary)
 GET     /api/guide                                    Usage guide for agents (Markdown)
 POST    /mcp                                          MCP (Streamable HTTP; see "MCP" below)
 ```
@@ -117,7 +129,14 @@ dura search SQLite --kind decision          Search the journal, newest first (ev
 dura summary get                            Summary to stdout, version and covered seq to stderr
 dura summary put --covered 41 --version 3 < summary.md  Write the summary (omit --version to create it)
 dura status waiting --note "Which name?"
+dura status waiting --note "Two things" --questions q.json  Questions with choices (JSON file, - for stdin)
+dura wait <questionId>                      Wait for the reply (polls every 10 s, expires 12 h after the question; exit 0 answered, 3 expired or closed, 1 or 2 on errors; run in the background)
+dura question <questionId>                  Print a question and its answers at once
 dura title "Rewrite search (phase 2)"       Change the title of the state
+dura connections                            List connections (each connected state and what it is to this one)
+dura connect dura-ph2 --description "The previous state" --other-description "The next state"  Create a connection (one description per side)
+dura connection edit dura-ph2 --description "Phase 2: API design rationale"  Change descriptions (--description and/or --other-description)
+dura disconnect dura-ph2                    Remove a connection
 dura image put shot.png --alt "Settings"    Upload an image; prints the Markdown that shows it
 dura image get <imageId> -o shot.png        Save an image (-o - for stdout)
 dura create --id search --title "Rewrite search" --section goal=goal.md  Create a state (--section repeats)
@@ -180,6 +199,12 @@ claude mcp add --transport http dura https://dura.example.com/mcp --header "Auth
 | `append_journal` | `dura log` |
 | `upload_image` | `dura image put` (`data` as base64; prefer the CLI when available) |
 | `get_image` | `dura image get` (returns MCP image content) |
+| `get_question` | `dura question` (returns immediately) |
+| `wait_for_answer` | `dura wait` (waits up to 50 s on the server; call again if unanswered; expires 60 min after the question) |
+| `list_connections` | `dura connections` |
+| `create_connection` | `dura connect` (`other`, `description`, `otherDescription`) |
+| `update_connection` | `dura connection edit` |
+| `delete_connection` | `dura disconnect` |
 | `set_status` | `dura status` |
 | `set_title` | `dura title` |
 
@@ -201,6 +226,8 @@ Two notification channels can be configured in Settings:
 
 - **Web Push**: The Web UI is a PWA. Click "Enable push on this device" to receive notifications on that device (on iPhone, add the app to the Home Screen first). VAPID keys are generated automatically on first use and stored in the database.
 - **Webhook**: Supports ntfy, Slack, Discord, and generic JSON formats. For generic JSON, `event` is `state.status_changed` on status transitions and `test` for the Test button in Settings (the test payload uses a non-existent sample `stateId` of `example` and a `url` pointing to the Settings page).
+
+Passing new `questions` while staying `waiting` (when an agent asks again) also triggers notifications just like a status change (for generic JSON, `event` is `state.status_changed` and `previousStatus` is also `waiting`). Because notifications are sent only for `waiting` and `completed`, returning to `active` when a human replies does not send a notification.
 
 ## Running
 
@@ -323,6 +350,8 @@ src/
   node.ts           Node + better-sqlite3 entrypoint
   worker.ts         Cloudflare Workers + D1 entrypoint
   store.ts          State / section / journal operations
+  connections.ts    Connections between states (undirected, per-side descriptions)
+  questions.ts      Waiting questions (multiple-choice items), reply recording, and wait deadlines
   images.ts         Image validation and storage (R2 or local files; image-files.ts handles Node file storage)
   auth.ts           Bearer tokens and sessions
   notify.ts         Notification delivery (Web Push / Webhook)

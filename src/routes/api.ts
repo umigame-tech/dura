@@ -1,5 +1,13 @@
 import { Hono, type Context } from "hono";
-import { publicOrigin } from "../auth";
+import { assertWrite, canRead, canWrite, publicOrigin } from "../auth";
+import {
+  connectionsMarkdown,
+  createConnection,
+  deleteConnection,
+  listConnections,
+  updateConnection,
+  type Connection,
+} from "../connections";
 import type { StateStatus } from "../db/schema";
 import type { AppEnv } from "../env";
 import { guideMarkdown } from "../guide";
@@ -8,6 +16,7 @@ import { ApiError, badRequest } from "../lib/errors";
 import { notifyStatusChange } from "../notify";
 import { registerOperations, type Handlers, type Input } from "../ops/http";
 import { OPERATIONS } from "../ops/spec";
+import { openQuestion, questionJson, questionMarkdown, readQuestion, waitDeadline, type Waiter } from "../questions";
 import {
   appendJournal,
   beyondLatest,
@@ -166,6 +175,20 @@ function imageJson(image: Image, alt?: string) {
   };
 }
 
+/** A connection as one state sees it. Reads give only this state's side; writes also echo the other side. */
+function connectionJson(c: Connection, side: "this" | "both" = "this") {
+  return {
+    stateId: c.stateId,
+    other: c.other,
+    description: c.description,
+    ...(side === "both" ? { otherDescription: c.otherDescription } : {}),
+    createdBy: c.createdBy,
+    createdAt: c.createdAt,
+    updatedBy: c.updatedBy,
+    updatedAt: c.updatedAt,
+  };
+}
+
 const str = (input: Input, key: string) => input[key] as string;
 const optStr = (input: Input, key: string) => input[key] as string | undefined;
 const optInt = (input: Input, key: string) => input[key] as number | undefined;
@@ -198,28 +221,91 @@ const handlers: Handlers = {
     return c.json({ state }, 201);
   },
 
-  showState: async (c, input) => {
+  showState: async (c, input, actor) => {
     const id = str(input, "id");
     const { db } = c.get("deps");
     const after = optInt(input, "after") ?? 0;
     const maxChars = optInt(input, "maxChars");
     const state = await getState(db, id);
-    const [sections, summary, journal, latestSeq] = await Promise.all([
+    const [sections, summary, journal, latestSeq, question, connections] = await Promise.all([
       listSections(db, id),
       findSummary(db, id),
       listJournal(db, id, { after, limit: optInt(input, "limit") }),
       lastJournalSeq(db, id),
+      openQuestion(db, state),
+      // A connection to a state the token cannot read is left out: its description would tell about that state.
+      listConnections(db, id, (other) => canRead(actor, other)),
     ]);
     if (wantsMarkdown(c)) {
-      return markdown(c, renderStateMarkdown(state, sections, journal, after, summary, maxChars, latestSeq));
+      return markdown(c, renderStateMarkdown(state, sections, journal, after, summary, maxChars, latestSeq, question, connections));
     }
     return c.json({
       state,
+      connections: connections.map((x) => connectionJson(x)),
+      question: question ? questionJson(question) : null,
       summary: summary ? summaryJson(summary) : null,
       sections: sections.map(sectionJson),
       journal: journal.map((e) => journalJson(e, maxChars)),
       latestSeq,
     });
+  },
+
+  listConnections: async (c, input, actor) => {
+    const id = str(input, "id");
+    const { db } = c.get("deps");
+    await getState(db, id);
+    const list = await listConnections(db, id, (other) => canRead(actor, other));
+    if (wantsMarkdown(c)) {
+      return markdown(c, `# Connections of ${id}\n\n${list.length > 0 ? connectionsMarkdown(list) : "_No connections._\n"}`);
+    }
+    return c.json({ connections: list.map((x) => connectionJson(x)) });
+  },
+
+  // A connection is written by a token that can write both states (the route checked the one in the path).
+  createConnection: async (c, input, actor) => {
+    const other = str(input, "other").trim();
+    assertWrite(actor, other);
+    const connection = await createConnection(
+      c.get("deps").db,
+      str(input, "id"),
+      { other, description: str(input, "description"), otherDescription: str(input, "otherDescription") },
+      actor.name,
+    );
+    return c.json({ connection: connectionJson(connection, "both") }, 201);
+  },
+
+  updateConnection: async (c, input, actor) => {
+    const other = str(input, "other");
+    assertWrite(actor, other);
+    const patch = { description: optStr(input, "description"), otherDescription: optStr(input, "otherDescription") };
+    const connection = await updateConnection(c.get("deps").db, str(input, "id"), other, patch, actor.name);
+    return c.json({ connection: connectionJson(connection, "both") });
+  },
+
+  deleteConnection: async (c, input, actor) => {
+    const id = str(input, "id");
+    const other = str(input, "other");
+    assertWrite(actor, other);
+    await deleteConnection(c.get("deps").db, id, other);
+    return c.json({ deleted: { stateId: id, other } });
+  },
+
+  getQuestion: async (c, input, actor) => {
+    const { db } = c.get("deps");
+    const id = str(input, "id");
+    const waiter = input.waiter as Waiter | undefined;
+    const { question, status } = await readQuestion(db, id, str(input, "questionId"), {
+      wait: optInt(input, "wait"),
+      waiter,
+      mayWrite: canWrite(actor, id),
+      signal: c.req.raw.signal,
+    });
+    c.header("X-Question-Status", status);
+    if (wantsMarkdown(c)) {
+      const note = question.items.length === 0 && status !== "answered" ? (await getState(db, id)).statusNote : null;
+      return markdown(c, questionMarkdown(question, status, waiter, note));
+    }
+    return c.json({ question: { ...questionJson(question), status, expiresAt: waiter ? waitDeadline(question, waiter) : null } });
   },
 
   updateState: async (c, input, actor) => {
@@ -228,10 +314,11 @@ const handlers: Handlers = {
       title: optStr(input, "title"),
       status: input.status as StateStatus | undefined,
       statusNote: input.statusNote as string | null | undefined,
+      questions: input.questions,
     };
-    const { state, previous } = await updateState(deps.db, str(input, "id"), patch, actor.name);
-    notifyStatusChange(deps, state, previous, actor.name, publicOrigin(c));
-    return c.json({ state });
+    const { state, previous, question } = await updateState(deps.db, str(input, "id"), patch, actor.name);
+    notifyStatusChange(deps, state, previous, actor.name, publicOrigin(c), question !== undefined);
+    return c.json({ state, ...(question ? { question: questionJson(question) } : {}) });
   },
 
   getSection: async (c, input) => {

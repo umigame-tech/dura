@@ -23,8 +23,53 @@ export const RESUME = { page: 100, maxChars: 2000, summaryAfter: 20 } as const;
 /** The largest image accepted, in bytes (10 MB). */
 export const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 
+/** The limits of the questions an agent asks when it sets the status to waiting, checked by the server. */
+export const QUESTION_LIMITS = { items: 10, options: 10, text: 2000, label: 200, description: 1000, other: 10000 } as const;
+
+/**
+ * How agents wait for the human's reply. The server judges the deadline from when the question was asked:
+ * `dura wait` (waiter cli) polls every cliIntervalSeconds for up to cliHours, and MCP's wait_for_answer (waiter mcp)
+ * holds each call for up to maxSeconds, for up to mcpMinutes in all, since every call makes the model read its context again.
+ * `dura wait` gives up after cliFailures transient failures in a row (an unreachable server, a 5xx or a 429).
+ */
+export const WAIT = { maxSeconds: 50, cliIntervalSeconds: 10, cliHours: 12, mcpMinutes: 60, cliFailures: 30 } as const;
+
+/** The limit of each description of a connection, checked by the server. */
+export const CONNECTION_LIMITS = { description: 2000 } as const;
+
+/** Where a question stands, in the X-Question-Status header and the JSON of get_question. */
+export const QUESTION_STATUSES = ["open", "answered", "closed", "expired"] as const;
+
+/** The JSON Schema of the questions, told to MCP clients. */
+export const QUESTIONS_SCHEMA = {
+  type: "array",
+  maxItems: QUESTION_LIMITS.items,
+  items: {
+    type: "object",
+    properties: {
+      text: { type: "string", description: "The question" },
+      options: {
+        type: "array",
+        maxItems: QUESTION_LIMITS.options,
+        description: "The choices; each question takes one answer, a choice or the human's own words (Other)",
+        items: {
+          type: "object",
+          properties: {
+            label: { type: "string", description: "Short label of the choice" },
+            description: { type: "string", description: "Optional explanation of the choice" },
+          },
+          required: ["label"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["text"],
+    additionalProperties: false,
+  },
+} as const;
+
 /** "bytes" is binary data: the raw request body over REST, a file path in the CLI, base64 over MCP. */
-export type ParamType = "string" | "integer" | "boolean" | "record" | "bytes";
+export type ParamType = "string" | "integer" | "boolean" | "record" | "bytes" | "json";
 
 export interface CliParam {
   /** Flag name without the dashes. Default: the param name in kebab case. */
@@ -47,6 +92,8 @@ export interface CliParam {
   readonly files?: true;
   /** A bytes param: the positional value is the path of a file whose bytes are sent. */
   readonly path?: true;
+  /** A json param: the flag value is the path of a JSON file (- for stdin) whose value is sent. */
+  readonly jsonFile?: true;
 }
 
 export interface McpParam {
@@ -55,6 +102,9 @@ export interface McpParam {
   /** Overrides `required` for MCP. */
   readonly required?: boolean;
 }
+
+/** Values a command or tool always sends for some params, which it then does not take from the user. */
+export type Fixed = Readonly<Record<string, string | number>>;
 
 export interface Param {
   /** The name in the HTTP request: path segment, query parameter or JSON field. */
@@ -73,6 +123,8 @@ export interface Param {
   readonly maximum?: number;
   /** A bytes param: the server stops reading a larger body and rejects it with 413 too_large. */
   readonly maxBytes?: number;
+  /** A json param: the JSON Schema told to MCP clients (the server checks the value itself). */
+  readonly schema?: object;
   /** A blank string counts as not given. */
   readonly omitBlank?: boolean;
   /** Clients reject a blank value before sending. */
@@ -83,7 +135,7 @@ export interface Param {
 }
 
 export interface Operation {
-  readonly method: "GET" | "POST" | "PUT" | "PATCH";
+  readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   /** Path under /api. Path params are `:name`. */
   readonly path: string;
   /** public: no token. token: any valid token. read / write: the state in the path. create: write without a state. */
@@ -119,6 +171,10 @@ export interface CliCommand {
   readonly summary: string;
   /** The params this command takes (default: all). */
   readonly params?: readonly string[];
+  /** Params this command always sends with these values. */
+  readonly fixed?: Fixed;
+  /** Repeat the request every WAIT.cliIntervalSeconds while the X-Question-Status header says open (`dura wait`). */
+  readonly poll?: true;
 }
 
 export interface McpTool {
@@ -126,17 +182,21 @@ export interface McpTool {
   readonly description: string;
   /** The params this tool takes (default: all). */
   readonly params?: readonly string[];
+  /** Params this tool always sends with these values. */
+  readonly fixed?: Fixed;
 }
 
 const list = <T extends object>(v: T | readonly T[]): readonly T[] => (Array.isArray(v) ? (v as readonly T[]) : [v as T]);
 
-/** The CLI commands of an operation, each with its params. */
-export const cliCommands = (op: Operation) =>
-  list(op.cli).map((c) => ({ ...c, params: op.params.filter((p) => !c.params || c.params.includes(p.name)) }));
+/** The params a command or tool takes from the user: those it names (default: all), except the fixed ones. */
+const takes = (op: Operation, v: { params?: readonly string[]; fixed?: Fixed }) =>
+  op.params.filter((p) => (!v.params || v.params.includes(p.name)) && !(v.fixed && p.name in v.fixed));
 
-/** The MCP tools of an operation, each with its params. */
-export const mcpTools = (op: Operation) =>
-  list(op.mcp).map((t) => ({ ...t, params: op.params.filter((p) => !t.params || t.params.includes(p.name)) }));
+/** The CLI commands of an operation, each with its params and the values it always sends. */
+export const cliCommands = (op: Operation) => list(op.cli).map((c) => ({ ...c, params: takes(op, c), fixed: c.fixed ?? {} }));
+
+/** The MCP tools of an operation, each with its params and the values it always sends. */
+export const mcpTools = (op: Operation) => list(op.mcp).map((t) => ({ ...t, params: takes(op, t), fixed: t.fixed ?? {} }));
 
 const stateId = {
   name: "id",
@@ -230,6 +290,31 @@ const version = (what: string, required = false) =>
     description: `The ${what} version you read`,
     cli: { label: "<n>", help: "the version you read" },
   }) as const satisfies Param;
+
+const otherState = {
+  name: "other",
+  type: "string",
+  in: "path",
+  required: true,
+  description: "The id of the other state of the connection",
+  cli: { positional: true, label: "<other>" },
+} as const satisfies Param;
+
+const connectionDescription = {
+  name: "description",
+  type: "string",
+  in: "body",
+  description: `Seen from this state: what the other state is to it, e.g. "The previous phase: the history of the API design" (at most ${CONNECTION_LIMITS.description} characters)`,
+  cli: { label: "<text>", help: "seen from this state: what the other state is to it" },
+} as const satisfies Param;
+
+const otherDescription = {
+  name: "otherDescription",
+  type: "string",
+  in: "body",
+  description: `Seen from the other state: what this state is to it, e.g. "The next phase: continues the API work" (at most ${CONNECTION_LIMITS.description} characters)`,
+  cli: { label: "<text>", help: "seen from the other state: what this state is to it" },
+} as const satisfies Param;
 
 const status = {
   name: "status",
@@ -616,6 +701,135 @@ export const OPERATIONS = {
         "Read an image of the state, e.g. one shown in Markdown as ![...](/api/states/<state>/images/<imageId>); pass the last segment of that URL as imageId.",
     },
   },
+  getQuestion: {
+    method: "GET",
+    path: "/states/:id/questions/:questionId",
+    auth: "read",
+    markdown: "yes",
+    doc: "a question and, once answered, the human's answers; `wait` holds the request until it is answered",
+    params: [
+      stateId,
+      {
+        name: "questionId",
+        type: "string",
+        in: "path",
+        required: true,
+        description: "Question id, from set_status (waiting) or the open question of show_state",
+        cli: { positional: true, label: "<questionId>" },
+      },
+      {
+        name: "wait",
+        type: "integer",
+        in: "query",
+        maximum: WAIT.maxSeconds,
+        description: `Hold the request up to this many seconds (at most ${WAIT.maxSeconds}) while the question is open`,
+        cli: { label: "<seconds>", help: `hold the request up to this many seconds (at most ${WAIT.maxSeconds}) while the question is open` },
+      },
+      {
+        name: "waiter",
+        type: "string",
+        in: "query",
+        enum: ["cli", "mcp"],
+        description:
+          `Who is waiting: the question counts as expired ${WAIT.cliHours} hours (cli) or ${WAIT.mcpMinutes} minutes (mcp) after it was asked, ` +
+          "and the server then tells the human in the status note that the agent stopped waiting",
+        cli: { label: "<cli|mcp>", help: `who is waiting: expired ${WAIT.cliHours} h (cli) or ${WAIT.mcpMinutes} min (mcp) after the question` },
+      },
+    ],
+    cli: [
+      { command: "question", summary: "Print a question and, once answered, the answers" },
+      {
+        command: "wait",
+        summary: `Wait for the answer to a question (polls every ${WAIT.cliIntervalSeconds} s, gives up ${WAIT.cliHours} h after it was asked; exit 0 answered, 3 expired or closed, 1 or 2 on errors); run it in the background`,
+        params: ["id", "questionId"],
+        fixed: { waiter: "cli" },
+        poll: true,
+      },
+    ],
+    mcp: [
+      {
+        tool: "get_question",
+        description: "Read a question you asked with set_status (waiting): whether it is open, answered or closed, and the human's answers. Returns at once.",
+        params: ["id", "questionId"],
+      },
+      {
+        tool: "wait_for_answer",
+        description:
+          `Wait up to ${WAIT.maxSeconds} seconds for the human's answer to a question you asked with set_status (waiting). ` +
+          "If it is still open, call it again; once it is answered, resume work with the answers. " +
+          `After ${WAIT.mcpMinutes} minutes from the question it says expired: stop waiting and end the session (the next session reads the answer in the journal). ` +
+          "If you can run the dura CLI in the background, prefer `dura wait <questionId>`: each call of this tool costs a model turn.",
+        params: ["id", "questionId"],
+        fixed: { wait: WAIT.maxSeconds, waiter: "mcp" },
+      },
+    ],
+  },
+  listConnections: {
+    method: "GET",
+    path: "/states/:id/connections",
+    auth: "read",
+    markdown: "yes",
+    doc: "the connections of a state, each with what the other state is to this one",
+    params: [stateId],
+    cli: { command: "connections", summary: "List the connections of the state: each other state and what it is to this one" },
+    mcp: {
+      tool: "list_connections",
+      description:
+        "List the connections of a state: each connected state (id, title, status) and, seen from this state, what it is to this one. " +
+        "show_state lists them too. Read a connected state only when it matters to your work.",
+    },
+  },
+  createConnection: {
+    method: "POST",
+    path: "/states/:id/connections",
+    auth: "write",
+    markdown: "no",
+    doc: "connect the state to another state (the token must be able to write both)",
+    params: [
+      stateId,
+      { ...otherState, in: "body" },
+      { ...connectionDescription, required: true },
+      { ...otherDescription, required: true },
+    ],
+    cli: { command: "connect", summary: "Connect the state to another state (--description and --other-description, one for each side)" },
+    mcp: {
+      tool: "create_connection",
+      description:
+        "Connect a state to another state, e.g. the previous phase of the work. A connection has no direction and there is at most one per pair. " +
+        "It takes two descriptions, one for each side: `description` (seen from this state, what the other state is) and `otherDescription` " +
+        "(seen from the other state, what this state is). Each state shows only its own side. The token must be able to write both states. Ask the user before connecting states.",
+    },
+  },
+  updateConnection: {
+    method: "PATCH",
+    path: "/states/:id/connections/:other",
+    auth: "write",
+    markdown: "no",
+    doc: "change either description of a connection, as this state sees them",
+    params: [stateId, otherState, connectionDescription, otherDescription],
+    anyOf: ["description", "otherDescription"],
+    anyOfMessage: "Pass description and/or otherDescription.",
+    cli: { command: "connection edit", summary: "Change the descriptions of a connection (--description and/or --other-description)" },
+    mcp: {
+      tool: "update_connection",
+      description:
+        "Change the descriptions of a connection: `description` (seen from this state, what the other state is) and/or `otherDescription` " +
+        "(seen from the other state, what this state is). The token must be able to write both states.",
+    },
+  },
+  deleteConnection: {
+    method: "DELETE",
+    path: "/states/:id/connections/:other",
+    auth: "write",
+    markdown: "no",
+    doc: "remove a connection",
+    params: [stateId, otherState],
+    cli: { command: "disconnect", summary: "Remove the connection between the state and another state" },
+    mcp: {
+      tool: "delete_connection",
+      description: "Remove the connection between a state and another state. The token must be able to write both states. Ask the user before removing one.",
+    },
+  },
   updateState: {
     method: "PATCH",
     path: "/states/:id",
@@ -642,16 +856,29 @@ export const OPERATIONS = {
         cli: { flag: "note", label: "<text>", help: "what the human should know or decide" },
         mcp: { name: "note" },
       },
+      {
+        name: "questions",
+        type: "json",
+        in: "body",
+        schema: QUESTIONS_SCHEMA,
+        description:
+          `Only with status waiting: the questions for the human, each with its text and choices (options: label and optional description), e.g. ` +
+          `[{"text": "Which name?", "options": [{"label": "dura"}, {"label": "agent-state", "description": "longer"}]}]. ` +
+          `Each question takes one answer: a choice, or the human's own words (Other). At most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options`,
+        cli: { jsonFile: true, label: "<file>", help: "with waiting: a JSON file (- for stdin) of the questions for the human, e.g. [{\"text\": \"Which name?\", \"options\": [{\"label\": \"dura\"}]}]" },
+      },
     ],
     cli: [
-      { command: "status", summary: `Set the status: ${STATUSES.join(" | ")}`, params: ["id", "status", "statusNote"] },
+      { command: "status", summary: `Set the status: ${STATUSES.join(" | ")}`, params: ["id", "status", "statusNote", "questions"] },
       { command: "title", summary: "Change the title of the state", params: ["id", "title"] },
     ],
     mcp: [
       {
         tool: "set_status",
-        description: "Set the status. waiting (with the question for the human in `note`) and completed (with a summary) notify the human.",
-        params: ["id", "status", "statusNote"],
+        description:
+          "Set the status. waiting (with what the human should know in `note`, and optionally `questions` with choices) and completed (with a summary) notify the human; while already waiting, only new `questions` notify again (a new note alone does not). " +
+          "Setting waiting opens a question whose id the result gives.",
+        params: ["id", "status", "statusNote", "questions"],
       },
       { tool: "set_title", description: "Change the title of the state.", params: ["id", "title"] },
     ],
@@ -690,6 +917,7 @@ const TYPE_NAMES = {
   boolean: "a boolean",
   record: "an object of strings",
   bytes: "binary data",
+  json: "JSON",
 };
 
 /** "a string", "a non-negative integer or null", ... */
@@ -708,6 +936,8 @@ export function hasType(p: Param, v: unknown): boolean {
       return typeof v === "object" && v !== null && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
     case "bytes":
       return v instanceof Uint8Array;
+    case "json":
+      return v !== undefined;
   }
 }
 

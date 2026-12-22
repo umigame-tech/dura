@@ -1,4 +1,4 @@
-import { cliCommands, IMAGE_MAX_BYTES, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT } from "./ops/spec";
+import { cliCommands, IMAGE_MAX_BYTES, QUESTION_LIMITS, JOURNAL_LIMIT, mcpTools, operations, RESUME, REVISION_LIMIT, SEARCH_LIMIT, WAIT } from "./ops/spec";
 
 /** Usage guide for agents, served at GET /api/guide as Markdown. */
 export function guideMarkdown(origin: string): string {
@@ -65,8 +65,14 @@ A **state** has a status and two kinds of content:
   in the web UI to the status note, journal entries and sections, and only the human can delete an image
   uploaded by mistake (from the state's Images page); agents cannot delete images.
 
+- **Connections** link two states, e.g. the phases of a long project, with no direction and at most one per pair.
+  Each has two descriptions, one for each side: what the other state is to this one, and what this one is to it.
+  A state shows only its own side, and \`dura show\` lists the connections right after the status, before the sections.
+  A connection to a state your token cannot read is not shown. Only a token that can write both states can create,
+  change or remove one.
+
 Status is one of \`active\`, \`waiting\`, \`completed\`, \`abandoned\`.
-Changing it to \`waiting\` or \`completed\` notifies the human.
+Changing it to \`waiting\` or \`completed\` notifies the human, and so does passing new \`questions\` while it stays \`waiting\` (changing only the note does not).
 
 ## Reading
 
@@ -99,7 +105,9 @@ journal entry after the summary, then past entries only as needed.
        dura journal --before 42 --limit 20 --max-chars 500
 
 Read the goal, plan and tasks before choosing work. If status is \`waiting\`, read the status
-note and obtain the human's decision before resuming.
+note and the open question, and obtain the human's decision before resuming.
+Read a connected state (\`dura show --state <id>\`) only when it matters to your work: the list
+tells what each one is to this state, so you need not read them all.
 
 Start every new session from the summary's covered seq (or 0), not from a seq you remember from
 an earlier session: the context of that session is gone, and only the summary carries it forward.
@@ -193,6 +201,30 @@ in \`--note\`; use \`completed\` with a short summary when all goal criteria are
     dura status active --note "Resuming after the human decision."
     dura status completed --note "All goal criteria are met."
 
+To offer choices, pass the questions as a JSON file (\`-\` reads stdin). Each question has its text and
+options (a short label and an optional description); each question takes one answer, a choice or the
+human's own words, and all of them are answered at once. Setting \`waiting\` opens a question and prints its id
+(without \`--questions\`, the status note is the question). The human replies on the state's page in the Web UI;
+the reply is appended to the journal as a \`decision\` and the status goes back to \`active\`:
+
+    dura status waiting --note "Two things to decide." --questions - <<'JSON'
+    [{"text": "Which name?", "options": [{"label": "dura"}, {"label": "agent-state", "description": "longer"}]},
+     {"text": "Ship it this week?", "options": [{"label": "Yes"}, {"label": "No"}]}]
+    JSON
+
+Wait for the reply with the question id. \`dura wait\` asks the server every ${WAIT.cliIntervalSeconds} seconds and exits
+when the question is answered (printing the answers, exit 0), closed (the status changed or a newer question replaced it)
+or expired (exit 3 for both; an unreachable server, a 5xx or a 429 is tried again, and after ${WAIT.cliFailures} failures in a row it exits with an error (1 or 2) while the question stays open,
+so check it with \`dura question\` and wait again). On closed, stop waiting for it and read the state again: wait for a newer question if one is open. Run it in the background, so waiting costs no model turns. The server judges the deadline:
+${WAIT.cliHours} hours after the question was asked, the wait expires and the status note tells the human that you stopped.
+Then end the session; the status stays \`waiting\`, and the next session finds a later reply in the journal as a \`decision\`.
+Over MCP, \`wait_for_answer\` holds each call up to ${WAIT.maxSeconds} seconds; call it again while the question is open
+(it expires ${WAIT.mcpMinutes} minutes after the question, since every call costs a model turn).
+\`dura question\` prints a question and its answers at once:
+
+    dura wait <questionId>
+    dura question <questionId>
+
 Change the title of the state:
 
     dura title "Rewrite search (phase 2)"
@@ -206,6 +238,16 @@ To look at an image that Markdown shows as \`![...](/api/states/<state>/images/<
 save it by its id (\`-o -\` writes it to stdout):
 
     dura image get <imageId> -o image.png
+
+Connect the state to a related one (after asking the human), with a description for each side, and list,
+change or remove connections. \`connection edit\` takes \`--description\` and/or \`--other-description\`,
+both seen from the state given by \`--state\` / \`DURA_STATE\`:
+
+    dura connect search-v1 --description "The previous phase: why the index is built this way" \\
+      --other-description "The next phase: the rewrite"
+    dura connections
+    dura connection edit search-v1 --description "Phase 1: the original index design"
+    dura disconnect search-v1
 
 If the state does not exist, confirm its title and goal with the human, then create it
 (with a token permitted to create states; \`--section\` repeats and reads each file):
@@ -254,7 +296,8 @@ the line \`Error (<code>): <message>\`, then one \`<key>: <JSON value>\` line fo
 4. Orchestrator: read new reports, update \`tasks\` / \`design\` with targeted replacements, repeat.
    When about ${RESUME.summaryAfter} entries have accumulated after the summary, update it with \`dura summary put --covered <seq>\`.
 5. When the done-criteria in \`goal\` are met, set status \`completed\` with a summary.
-   If you are blocked on a human decision, set \`waiting\` with the question and stop.
+   If you are blocked on a human decision, set \`waiting\` with the question, then wait for the answer
+   (\`dura wait <questionId>\` in the background) or stop.
 
 ## API reference
 
@@ -336,6 +379,19 @@ use \`completed\` with a short summary when the goal's done-criteria are met:
       -d '{"status": "waiting", "statusNote": "Should the API keep v1 compatibility?"}' \\
       "$DURA_URL/api/states/$DURA_STATE"
 
+With \`status: waiting\`, \`questions\` offers choices: \`[{"text": "...", "options": [{"label": "...", "description": "..."}]}]\`
+(at most ${QUESTION_LIMITS.items} questions of ${QUESTION_LIMITS.options} options; each takes a choice or the human's own words).
+Every change into \`waiting\` opens a question; the response has it as \`question\` (its \`id\` and \`items\`),
+and \`GET /api/states/:id\` shows the open one.
+
+Read a question and, once answered, the answers. \`wait\` holds the request up to ${WAIT.maxSeconds} seconds while it is
+open; \`waiter\` (\`cli\` or \`mcp\`) makes it expire ${WAIT.cliHours} hours or ${WAIT.mcpMinutes} minutes after it was asked.
+The \`X-Question-Status\` header (and \`question.status\` in JSON) is \`open\`, \`answered\`, \`closed\` or \`expired\`;
+on \`expired\`, stop waiting and end the session; on \`closed\`, read the state again (a newer question may be open):
+
+    curl -sS -i -H "Authorization: Bearer $DURA_TOKEN" -H "Accept: text/markdown" \\
+      "$DURA_URL/api/states/$DURA_STATE/questions/<questionId>?wait=${WAIT.maxSeconds}&waiter=cli"
+
 Upload an image as the raw request body (the format is told from its bytes; \`alt\` is only used in the
 returned \`image.markdown\`), and download one by its id:
 
@@ -343,6 +399,16 @@ returned \`image.markdown\`), and download one by its id:
       --data-binary @screenshot.png "$DURA_URL/api/states/$DURA_STATE/images?alt=Settings%20page"
     curl -sS -H "Authorization: Bearer $DURA_TOKEN" -o image.png \\
       "$DURA_URL/api/states/$DURA_STATE/images/<imageId>"
+
+Connect two states (the token must be able to write both). \`description\` is what the other state is to the
+one in the path, \`otherDescription\` what that one is to the other; PATCH changes either, DELETE removes it:
+
+    curl -sS -X POST -H "Authorization: Bearer $DURA_TOKEN" -H "Content-Type: application/json" \\
+      -d '{"other": "search-v1", "description": "The previous phase", "otherDescription": "The next phase"}' \\
+      "$DURA_URL/api/states/$DURA_STATE/connections"
+    curl -sS -X PATCH -H "Authorization: Bearer $DURA_TOKEN" -H "Content-Type: application/json" \\
+      -d '{"description": "Phase 1: the original index design"}' "$DURA_URL/api/states/$DURA_STATE/connections/search-v1"
+    curl -sS -X DELETE -H "Authorization: Bearer $DURA_TOKEN" "$DURA_URL/api/states/$DURA_STATE/connections/search-v1"
 
 After confirming the title and goal with the human, create a new state
 (only with a token that is not limited to specific states):

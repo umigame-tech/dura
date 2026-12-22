@@ -139,7 +139,7 @@ describe("MCP", () => {
 
     expect((await tool("set_title", { state: "s", title: "Renamed" })).text).toBe('Title of s is now "Renamed".');
     expect((await tool("set_title", { state: "s" })).text).toBe("title is required.");
-    expect((await tool("set_status", { state: "s", status: "waiting", note: "Q?" })).text).toBe("Status of s is now waiting.");
+    expect((await tool("set_status", { state: "s", status: "waiting", note: "Q?" })).text).toMatch(/^Status of s is now waiting\. Opened question q_\S+ \(the status note is the question\)\.$/);
 
     expect((await tool("list_section_revisions", { state: "s", name: "tasks" })).text).toContain("## Version 1");
     expect((await tool("list_summary_revisions", { state: "s" })).text).toContain("covers journal through #1");

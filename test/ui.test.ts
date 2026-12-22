@@ -9,7 +9,9 @@ import { IMAGE_MAX_BYTES } from "../src/ops/spec";
 import { INLINE_SCRIPT, INLINE_SCRIPT_SHA256 } from "../src/ui/layout";
 import { SOURCE_ICON_SHA256 } from "../src/routes/icons";
 import { base64urlEncode, ID_PATTERN, SECTION_NAME_PATTERN } from "../src/lib/util";
-import { createToken, listTokens } from "../src/auth";
+import { createToken, HUMAN_ACTOR, listTokens } from "../src/auth";
+import { getQuestion } from "../src/questions";
+import { getState, updateState } from "../src/store";
 import { ORIGIN, setup } from "./helpers";
 
 async function loggedIn(overrides: Partial<Deps> = {}) {
@@ -307,7 +309,7 @@ describe("web UI", () => {
     for (const html of pages) {
       // Inline style attributes and event handlers in tags would be blocked by the policy.
       expect(html).not.toMatch(/<[a-z][^>]*\s(style|on[a-z]+)=/i);
-      const inline = [...html.matchAll(/<script\b(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+      const inline = [...html.matchAll(/<script\b(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "");
       expect(inline).toEqual([INLINE_SCRIPT]);
     }
     expect(pages.join("")).toContain("&#60;div style=");
@@ -614,6 +616,122 @@ describe("web UI", () => {
     }
   });
 
+  it("lets the human reply to the open question from the state page", async () => {
+    const { db, get, post, app, cookie } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    const items = [
+      { text: "Which name?", options: [{ label: "dura" }, { label: "agent-<b>state</b>", description: "longer" }] },
+      { text: "When?", options: [{ label: "Now" }] },
+    ];
+    const { question } = await updateState(db, "x", { status: "waiting", statusNote: "Two things.", questions: items }, "agent");
+    const html = await (await get("/s/x")).text();
+    const action = `/s/x/questions/${question!.id}/answer`;
+    expect(html).toContain(`action="${action}"`);
+    expect(html).toContain("1. Which name?");
+    expect(html).toContain("agent-&lt;b&gt;state&lt;/b&gt;");
+    expect(html).toMatch(/<input type="radio" name="a0" value="1" required=""/);
+    // "Other" is always offered, with its own text that can take images.
+    expect(html).toMatch(/<input type="radio" name="a1" value="other" required="" data-other="o1"/);
+    expect(html).toMatch(/<textarea name="o1" id="o1"[^>]* data-images="x"/);
+
+    // Every question must be answered; the error is a page and nothing is recorded.
+    const browserPost = (fields: Record<string, string>) =>
+      app.request(action, {
+        method: "POST",
+        headers: { Cookie: cookie, Origin: ORIGIN, Accept: "text/html", "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(fields).toString(),
+      });
+    const missing = await browserPost({ a0: "1", o1: "  " });
+    expect(missing.status).toBe(400);
+    expect(await missing.text()).toContain("Answer every question: pick a choice or write your own answer to question 2.");
+    const blankOther = await browserPost({ a0: "1", a1: "other", o1: "" });
+    expect(await blankOther.text()).toContain("Write your own answer to question 2");
+    expect((await getState(db, "x")).status).toBe("waiting");
+
+    // Without JS, an answer written without picking "Other" counts as one; CRLF is stored as LF.
+    const res = await post(action, { a0: "1", o0: "ignored", o1: "Next week,\r\nafter the review." });
+    expect(res.status).toBe(302);
+    const state = await getState(db, "x");
+    expect(state.status).toBe("active");
+    expect(state.statusNote).toBeNull();
+    const answered = await getQuestion(db, "x", question!.id);
+    expect(answered.answers).toEqual([{ choice: 1, label: "agent-<b>state</b>" }, { other: "Next week,\nafter the review." }]);
+    expect(answered.answeredBy).toBe(HUMAN_ACTOR);
+    expect(res.headers.get("Location")).toBe(`/s/x#j${answered.answerSeq}`);
+    const after = await (await get("/s/x")).text();
+    expect(after).not.toContain(action);
+
+    // A second reply to the same question shows the first instead of an error, and records nothing.
+    const again = await post(action, { a0: "0", a1: "0" });
+    expect(again.headers.get("Location")).toBe(`/s/x#j${answered.answerSeq}`);
+    expect((await getQuestion(db, "x", question!.id)).answers).toEqual(answered.answers);
+
+    // Two replies in flight at once: one is recorded, and both show it.
+    const { question: next } = await updateState(db, "x", { status: "waiting", statusNote: "Again.", questions: items }, "agent");
+    const nextAction = `/s/x/questions/${next!.id}/answer`;
+    const both = await Promise.all([post(nextAction, { a0: "0", a1: "0" }), post(nextAction, { a0: "1", a1: "0" })]);
+    const nextSeq = (await getQuestion(db, "x", next!.id)).answerSeq;
+    expect(both.map((r) => r.headers.get("Location"))).toEqual([`/s/x#j${nextSeq}`, `/s/x#j${nextSeq}`]);
+  });
+
+  it("asks for the human's own words when the status note is the question", async () => {
+    const { db, get, post } = await loggedIn();
+    await post("/states", { title: "X", id: "x" });
+    await post("/s/x/status", { status: "waiting", statusNote: "Keep the logs?" });
+    const state = await getState(db, "x");
+    const html = await (await get("/s/x")).text();
+    expect(html).toContain(`action="/s/x/questions/${state.questionId}/answer"`);
+    expect(html).toContain('<input type="hidden" name="a0" value="other"/>');
+    expect(html).toMatch(/<textarea name="o0"[^>]* required/);
+    expect(html).not.toContain('type="radio"');
+    await post(`/s/x/questions/${state.questionId}/answer`, { a0: "other", o0: "Yes, for a year." });
+    const answered = await getQuestion(db, "x", state.questionId!);
+    expect(answered.answers).toEqual([{ other: "Yes, for a year." }]);
+  });
+
+  it("picks Other in app.js once the human types their own answer or adds an image", async () => {
+    const { app } = await loggedIn();
+    const js = await (await app.request("/static/app.js")).text();
+    const block = js.slice(js.indexOf("// Reply form:"), js.indexOf("// Side menu:"));
+    // Stand-ins for one question's radios ("Now", "Other") and the text of "Other".
+    type Listener = () => void;
+    const on = (el: { listeners: Record<string, Listener[]> }, type: string) => el.listeners[type]?.forEach((fn) => fn());
+    const make = (name: string, other?: string) => ({
+      name,
+      checked: false,
+      dataset: other ? { other } : {},
+      listeners: {} as Record<string, Listener[]>,
+      addEventListener(type: string, fn: Listener) {
+        (this.listeners[type] ??= []).push(fn);
+      },
+    });
+    const now = make("a0");
+    const other = make("a0", "o0");
+    const area = { ...make("o0"), value: "", required: false };
+    const document = {
+      querySelectorAll: (sel: string) => (sel.includes("data-other") ? [other] : sel.includes('name="a0"') ? [now, other] : []),
+      getElementById: (id: string) => (id === "o0" ? area : null),
+    };
+    new Function("document", block)(document);
+    expect(area.required).toBe(false);
+    // Blank text picks nothing; text picks "Other" and makes its answer required.
+    area.value = "  ";
+    on(area, "input");
+    expect(other.checked).toBe(false);
+    area.value = "Next week";
+    on(area, "input");
+    expect([other.checked, area.required]).toEqual([true, true]);
+    // Picking a choice instead drops the requirement.
+    other.checked = false;
+    now.checked = true;
+    on(now, "change");
+    expect(area.required).toBe(false);
+    // Adding an image fires input too (setRangeText does not), so it picks "Other" the same way.
+    const addImages = js.slice(js.indexOf("async function addImages"), js.indexOf("const hasFiles"));
+    expect(addImages).toMatch(/setRangeText\(marks\.join[^\n]*\n.*\n\s*area\.dispatchEvent\(new Event\("input", \{ bubbles: true \}\)\);/);
+  });
+
+
   // The tests have no DOM, so this checks the markup and runs the upload code with stand-ins. The event handlers (the
   // button, pasting with and without text, dropping), the blocked submit mid-upload and no button without JS were
   // checked by hand in Chromium.
@@ -667,6 +785,7 @@ describe("web UI", () => {
       dataset: { images: "x" },
       form: { dataset: {} as Record<string, string> },
       focus() {},
+      dispatchEvent() {},
       setRangeText(text: string, from: number, to: number, mode?: string) {
         this.value = this.value.slice(0, from) + text + this.value.slice(to);
         if (mode === "end") this.selectionStart = this.selectionEnd = from + text.length;
@@ -781,6 +900,181 @@ describe("web UI", () => {
     });
     expect(asAgent.status).toBe(401);
     expect((await call(token, "GET", second.url)).status).toBe(200);
+  });
+
+  it("shows connected states on both pages and lets the human connect, edit and remove them", async () => {
+    const { app, get, post, tokenFor, call } = await loggedIn();
+    await post("/states", { title: "Phase 1", id: "p1" });
+    await post("/states", { title: "Phase <2>", id: "p2" });
+    await post("/states", { title: "Other", id: "other" });
+    expect(await (await get("/s/p1")).text()).toContain('href="/s/p1/connections"');
+    const empty = await (await get("/s/p1/connections")).text();
+    expect(empty).toContain("No connections yet.");
+    expect(empty).toContain('<option value="p2">Phase &lt;2&gt; (p2)</option>');
+    expect(empty).not.toContain('<option value="p1">');
+
+    // Choosing the state first puts both titles in the labels.
+    const step2 = await (await get("/s/p1/connections?other=p2")).text();
+    expect(step2).toContain("Seen from “Phase 1”, what is “Phase &lt;2&gt;”?");
+    expect(step2).toContain("Seen from “Phase &lt;2&gt;”, what is “Phase 1”?");
+    expect(step2).toContain('<input type="hidden" name="other" value="p2"');
+    expect(await (await get("/s/p1/connections?other=p1")).text()).toContain("cannot be connected");
+
+    const created = await post("/s/p1/connections", { other: "p2", description: "The next phase\r\nline 2", otherDescription: "The previous phase" });
+    expect(created.headers.get("Location")).toBe("/s/p1/connections?done=created#connection-p2");
+    const token = await tokenFor("agent");
+    const fromP2 = (await (await call(token, "GET", "/api/states/p2/connections")).json()) as { connections: { description: string; createdBy: string }[] };
+    expect(fromP2.connections[0]).toMatchObject({ description: "The previous phase", createdBy: "human" });
+
+    // Each state's page links to the other, with what the other is to it.
+    const p1 = await (await get("/s/p1")).text();
+    expect(p1).toContain('<a href="/s/p2" class="title">Phase &lt;2&gt;</a>');
+    expect(p1).toContain("The next phase\nline 2");
+    expect(p1).not.toContain("The previous phase");
+    const p2 = await (await get("/s/p2")).text();
+    expect(p2).toContain('<a href="/s/p1" class="title">Phase 1</a>');
+    expect(p2).toContain("The previous phase");
+    // A connected state is no longer offered.
+    const manage = await (await get("/s/p1/connections?done=created")).text();
+    expect(manage).toContain("Connected the states.");
+    expect(manage).not.toContain('<option value="p2">');
+    expect((await post("/s/p1/connections", { other: "p2", description: "a", otherDescription: "b" })).status).toBe(409);
+    expect((await post("/s/p1/connections", { other: "other", description: " ", otherDescription: "b" })).status).toBe(400);
+
+    // The edit form on each side holds the descriptions as that side sees them.
+    const manageP2 = await (await get("/s/p2/connections")).text();
+    expect(manageP2).toMatch(/Seen from “Phase &lt;2&gt;”, what is “Phase 1”\?\s*<textarea name="description"[^>]*>The previous phase<\/textarea>/);
+    expect(manageP2).toMatch(/Seen from “Phase 1”, what is “Phase &lt;2&gt;”\?\s*<textarea name="otherDescription"[^>]*>The next phase\nline 2<\/textarea>/);
+
+    // Saving one changed description keeps the other as it is now, though an agent changed it after the page was shown.
+    await call(token, "PATCH", "/api/states/p1/connections/p2", { description: "Changed by the agent" });
+    await post("/s/p2/connections/p1", {
+      description: "Edited by the human",
+      descriptionWas: "The previous phase",
+      otherDescription: "The next phase\nline 2",
+      otherDescriptionWas: "The next phase\nline 2",
+    });
+    expect(await (await get("/s/p1")).text()).toContain("Changed by the agent");
+    expect(await (await get("/s/p2")).text()).toContain("Edited by the human");
+    const unchanged = await post("/s/p2/connections/p1", { description: "x", descriptionWas: "x", otherDescription: "y", otherDescriptionWas: "y" });
+    expect(unchanged.headers.get("Location")).toBe("/s/p2/connections?done=saved#connection-p1");
+    expect(await (await get("/s/p2")).text()).toContain("Edited by the human");
+
+    // Edit both descriptions from p2's side.
+    const saved = await post("/s/p2/connections/p1", { description: "Phase one", otherDescription: "Phase two" });
+    expect(saved.headers.get("Location")).toBe("/s/p2/connections?done=saved#connection-p1");
+    expect(await (await get("/s/p1")).text()).toContain("Phase two");
+    expect(await (await get("/s/p2")).text()).toContain("Phase one");
+
+    const removed = await post("/s/p2/connections/p1/delete", {});
+    expect(removed.headers.get("Location")).toBe("/s/p2/connections?done=deleted");
+    expect(await (await get("/s/p1")).text()).not.toContain("connection-list");
+    expect((await post("/s/p2/connections/p1/delete", {})).status).toBe(404);
+    expect((await post("/s/p2/connections/p1", { description: "a", otherDescription: "b" })).status).toBe(404);
+    expect((await post("/s/p2/connections/p1", { description: "a", descriptionWas: "a", otherDescription: "b", otherDescriptionWas: "b" })).status).toBe(404);
+    expect((await get("/s/nope/connections")).status).toBe(404);
+
+    // Agents cannot use these forms: they need the owner's session.
+    const asAgent = await app.request("/s/p1/connections", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ other: "p2", description: "a", otherDescription: "b" }).toString(),
+    });
+    expect(asAgent.status).toBe(401);
+  });
+
+  it("connects a new state to an existing one from the new-state form", async () => {
+    const { get, post, tokenFor, call } = await loggedIn();
+    // With no state yet there is nothing to connect to.
+    expect(await (await get("/")).text()).not.toContain('name="connectTo"');
+    await post("/states", { title: "Phase <1>", id: "p1" });
+
+    const home = await (await get("/")).text();
+    expect(home).toContain('<option value="">Do not connect</option>');
+    expect(home).toContain('<option value="p1" data-title="Phase &lt;1&gt;">Phase &lt;1&gt; (p1)</option>');
+    expect(home).toMatch(/<textarea name="description"[^>]*>The previous state<\/textarea>/);
+    expect(home).toMatch(/<textarea name="otherDescription"[^>]*>The next state<\/textarea>/);
+    // Swapping needs app.js, so without it the button stays hidden (on its row: the button's own display would show it).
+    expect(home).toContain('<div data-connect-swap-row="true" hidden=""><button type="button" class="secondary" data-connect-swap="true">');
+    expect(home).not.toContain("<details class=\"new-connection\" open");
+    // The link from a state's connections page opens the form with that state chosen.
+    const preset = await (await get("/?connect=p1")).text();
+    expect(preset).toContain('<details class="new-connection" open="">');
+    expect(preset).toContain('<option value="p1" selected="" data-title="Phase &lt;1&gt;">');
+    expect(await (await get("/s/p1/connections")).text()).toContain('href="/?connect=p1#new"');
+
+    // "Do not connect" ignores the descriptions.
+    expect((await post("/states", { title: "Alone", connectTo: "", description: " ", otherDescription: "" })).headers.get("Location")).toBe("/s/alone");
+
+    const created = await post("/states", { title: "Phase 2", id: "p2", connectTo: "p1", description: "The previous\r\nphase", otherDescription: "The next phase" });
+    expect(created.headers.get("Location")).toBe("/s/p2");
+    const token = await tokenFor("agent");
+    const fromP1 = (await (await call(token, "GET", "/api/states/p1/connections")).json()) as { connections: { other: { id: string }; description: string; createdBy: string }[] };
+    expect(fromP1.connections).toMatchObject([{ other: { id: "p2" }, description: "The next phase", createdBy: "human" }]);
+    expect(await (await get("/s/p2")).text()).toContain("The previous\nphase");
+
+    // A mistake in the connection is reported before any state is made.
+    for (const fields of [
+      { title: "Bad", id: "bad", connectTo: "nope", description: "a", otherDescription: "b" },
+      { title: "Bad", id: "bad", connectTo: "p1", description: " ", otherDescription: "b" },
+      { title: "Bad", id: "bad", connectTo: "p1", description: "a", otherDescription: "x".repeat(2001) },
+    ]) {
+      expect((await post("/states", fields)).status).toBeGreaterThanOrEqual(400);
+      expect((await get("/s/bad")).status).toBe(404);
+    }
+    // Connecting after the state is made fails only in a race: see ui-new-state-connection.test.ts.
+  });
+
+  it("swaps the new-state form's descriptions and names both states in its labels in app.js", async () => {
+    const { app, get, post } = await loggedIn();
+    const js = await (await app.request("/static/app.js")).text();
+    const block = js.slice(js.indexOf("// New-state form:"), js.indexOf("// Reply form:"));
+    type Listener = () => void;
+    const listeners: Record<string, Listener[]> = {};
+    const on = (key: string) => listeners[key]?.forEach((fn) => fn());
+    const listen = (key: string) => (type: string, fn: Listener) => (listeners[`${key}:${type}`] ??= []).push(fn);
+    const labels = [{ dataset: { connectLabel: "new" }, textContent: "" }, { dataset: { connectLabel: "other" }, textContent: "" }];
+    const title = { value: "", addEventListener: listen("title") };
+    const swap = { addEventListener: listen("swap") };
+    const swapRow = { hidden: true };
+    const mine = { value: "The previous state", required: false, addEventListener: listen("mine") };
+    const theirs = { value: "The next state", required: false, addEventListener: listen("theirs") };
+    const details = { open: false };
+    const options = { none: { value: "", dataset: {} }, p1: { value: "p1", dataset: { title: "Phase 1" } } };
+    const form = {
+      querySelector: (sel: string) => (sel.includes("title") ? title : sel.includes("swap-row") ? swapRow : sel.includes("swap") ? swap : null),
+      querySelectorAll: (sel: string) => (sel.includes("label") ? labels : sel.includes("description") ? [mine, theirs] : []),
+    };
+    const select = { form, selectedOptions: [options.none], addEventListener: listen("select"), closest: () => details };
+    // The stand-ins answer by the selector, so check that every selector the block uses matches the form's markup.
+    await post("/states", { title: "Phase 1", id: "p1" });
+    const html = await (await get("/")).text();
+    const selectors = [...block.matchAll(/querySelector(?:All)?\("([^"]+)"\)/g)].map((m) => m[1] ?? "");
+    expect(selectors.length).toBeGreaterThanOrEqual(6);
+    for (const sel of selectors) {
+      const attr = sel.match(/^\[([a-z-]+)\]$/)?.[1];
+      if (attr) expect(html).toContain(`${attr}=`);
+      else expect(sel).toBe("input[name=title]");
+    }
+    expect(html).toMatch(/<input [^>]*name="title"/);
+    // The block takes the first two descriptions as this side's and the other side's.
+    expect(html.match(/<textarea name="(?:description|otherDescription)"[^>]*data-connect-description=/g)).toHaveLength(2);
+    new Function("document", block)({ querySelector: () => select });
+    expect(swapRow.hidden).toBe(false);
+    expect(labels.map((l) => l.textContent)).toEqual(["the new state", "the chosen state"]);
+    expect([mine.required, theirs.required]).toEqual([false, false]);
+    title.value = " Phase 2 ";
+    on("title:input");
+    select.selectedOptions = [options.p1];
+    on("select:change");
+    expect(labels.map((l) => l.textContent)).toEqual(["“Phase 2”", "“Phase 1”"]);
+    // Choosing a state makes the descriptions required; "Do not connect" does not.
+    expect([mine.required, theirs.required]).toEqual([true, true]);
+    // A blank required description opens the section, so the browser can point at it.
+    on("theirs:invalid");
+    expect(details.open).toBe(true);
+    on("swap:click");
+    expect([mine.value, theirs.value]).toEqual(["The next state", "The previous state"]);
   });
 
   it("tells the human when a deleted image's bytes stay behind, and hides deleting without image storage", async () => {
